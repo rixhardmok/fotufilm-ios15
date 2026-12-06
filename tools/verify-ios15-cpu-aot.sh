@@ -170,13 +170,15 @@ for sym in "${REQUIRED_SYMS[@]}"; do
 done
 
 ALL_SYMS="$(xcrun nm "$COMBINED_LIB" 2>/dev/null || true)"
-for forbidden in halide_metal_device_interface MTLCreateSystemDefaultDevice objc_msgSend; do
+# Note: Halide's iOS CPU runtime itself uses libobjc/Foundation (e.g. NSLog / autorelease pool),
+# which is unrelated to Metal GPU. Only forbid Metal runtime/API symbols here.
+for forbidden in halide_metal_device_interface MTLCreateSystemDefaultDevice halide_metal_acquire_context halide_metal_run; do
   if grep -Fq "$forbidden" <<<"$ALL_SYMS"; then
-    echo "error: forbidden Metal/ObjC symbol '$forbidden' found in CPU-only archive!" >&2
+    echo "error: forbidden Metal symbol '$forbidden' found in CPU-only archive!" >&2
     exit 1
   fi
 done
-echo "  OK: zero Metal/ObjC runtime references found."
+echo "  OK: zero Metal runtime/API references found."
 
 echo "============================================================"
 echo "5. iOS 15.0 Device Smoke Link (No Metal.framework)"
@@ -202,7 +204,7 @@ xcrun --sdk iphoneos clang++ -std=c++17 -O2 \
   -I"$STAGE_DIR/include" \
   "$TMP_DIR/smoke.cpp" \
   "$COMBINED_LIB" \
-  -lc++ \
+  -lc++ -lobjc -framework Foundation \
   -o "$TMP_DIR/smoke_ios15"
 
 echo "--- Smoke binary lipo -info ---"
