@@ -1,0 +1,68 @@
+name: Build iOS 15 arm64 CPU AOT
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_xcframework:
+        description: '是否同时生成单架构 .xcframework 包'
+        required: false
+        type: boolean
+        default: true
+  push:
+    paths:
+      - '.github/workflows/build-ios15-aot.yml'
+      - 'tools/build-ios15-cpu-aot.sh'
+      - 'tools/verify-ios15-cpu-aot.sh'
+      - 'tools/generate_halide_ios_cpu.cpp'
+      - 'tools/fotufilm_ios_cpu_shim.cpp'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios15-cpu-aot-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios15-arm64-cpu-aot:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Homebrew downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: ${{ runner.os }}-${{ runner.arch }}-homebrew-halide-v1
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-homebrew-halide-
+
+      - name: Install Halide compiler toolchain
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install halide
+          HALIDE_PREFIX="$(brew --prefix halide)"
+          echo "HALIDE_ROOT=$HALIDE_PREFIX" >> "$GITHUB_ENV"
+          echo "Halide installed at: $HALIDE_PREFIX"
+          ls -la "$HALIDE_PREFIX/include/Halide.h" "$HALIDE_PREFIX/lib"
+
+      - name: Build iOS 15.0 (arm64) CPU-only AOT static library and headers
+        env:
+          IOS_DEPLOYMENT_TARGET: '15.0'
+          CREATE_XCFRAMEWORK: ${{ github.event_name == 'workflow_dispatch' && inputs.create_xcframework == false && '0' || '1' }}
+        run: bash tools/build-ios15-cpu-aot.sh build/ios15-arm64-cpu-artifact
+
+      - name: Verify architecture, iOS 15.0 minos, symbols, and no-Metal link
+        env:
+          IOS_DEPLOYMENT_TARGET: '15.0'
+        run: bash tools/verify-ios15-cpu-aot.sh build/ios15-arm64-cpu-artifact
+
+      - name: Upload iOS 15 arm64 CPU AOT artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fotufilm-ios15-arm64-cpu-aot
+          path: build/ios15-arm64-cpu-artifact
+          if-no-files-found: error
+          retention-days: 30

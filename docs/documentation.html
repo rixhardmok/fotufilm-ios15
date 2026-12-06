@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fotufilm Documentation — Engine, Editor &amp; Plug-in Reference</title>
+  <meta name="description" content="Technical reference for Fotufilm's film simulation controls, scene-light handling, print models, scanned negatives, video plug-ins, and Swift library API.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-inner">
+    <a class="brand" href="how-to-use.html" aria-label="Fotufilm engine docs">fotu<em>film</em></a>
+    <nav aria-label="Primary">
+      <a href="how-to-use.html">How to use</a>
+      <a href="documentation.html" aria-current="page">Documentation</a>
+      <a href="support.html">Build &amp; web support</a>
+      <a href="https://fotufilm.com/demo/">Browser demo</a>
+      <a href="https://github.com/DhaliwalX/fotufilm-engine">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="content" class="doc-page">
+  <header class="doc-hero">
+    <p class="kicker">Technical reference</p>
+    <h1>Fotufilm documentation</h1>
+    <p>Complete reference for the cross-platform darkroom editor, every film and print control, camera RAW and log media paths, scanned-negative conversion, video plug-ins, and the Swift rendering API. Looking for a guided walkthrough? Start with <a href="how-to-use.html">How to use</a>.</p>
+    <div class="hero-actions">
+      <a class="btn primary" href="https://github.com/DhaliwalX/fotufilm-engine/releases/latest/download/Fotufilm-macOS.pkg">Download for Mac</a>
+      <a class="btn" href="https://fotufilm.com/demo/">Try browser demo</a>
+      <a class="btn" href="how-to-use.html">How to use guide</a>
+    </div>
+  </header>
+
+  <div class="doc-layout">
+    <aside class="doc-nav" aria-label="On this page">
+      <details class="toc-details" open>
+        <summary>On this page</summary>
+        <nav aria-label="On this page">
+          <a href="#overview">Overview &amp; quick build</a>
+          <a href="#desktop-darkroom">Desktop &amp; browser darkroom</a>
+          <a href="#mobile-editor">Mobile &amp; compact editor</a>
+          <a href="#controls">Control reference</a>
+          <a href="#scene-light">Scene light, RAW &amp; media</a>
+          <a href="#print-models">Print models &amp; enlargers</a>
+          <a href="#scanned-negatives">Scanned negatives</a>
+          <a href="#halation-grain">Packs, halation &amp; grain</a>
+          <a href="#plugins">Video plug-ins &amp; Resolve</a>
+          <a href="#lightroom-classic">Lightroom Classic</a>
+          <a href="#library-api">Swift library rendering</a>
+        </nav>
+      </details>
+    </aside>
+
+    <div class="doc-content">
+      <section id="overview" tabindex="-1">
+        <h2>Overview &amp; quick build</h2>
+        <p>This repository contains the Fotufilm rendering engine, command-line tool (<code>fotufilm</code>), cross-platform Flutter editor (macOS, Linux, Android, and WebGPU browser demo), and plug-ins for DaVinci Resolve, Final Cut Pro, and Lightroom Classic. Every build includes all <strong>47 calibrated film profiles</strong> under <a href="../licenses/FILM-PROFILES.txt">CC BY-SA 4.0</a> alongside <a href="../LICENSE">Apache-2.0</a> engine code, with no activation or license keys.</p>
+        <p>To build and test locally on macOS, install Xcode 26 or newer and Halide:</p>
+        <pre><code>swift build
+python3 tools/test-engine.py
+./flutter/build.sh</code></pre>
+        <p>Open <code>build/flutter-host/Fotufilm.app</code>, choose <strong>File &rarr; Open…</strong>, select a photo or video, and pick a film stock. See <a href="support.html">Build &amp; web support</a> for Linux, WebAssembly/WebGPU, sanitizer codec checks, and kernel cache options.</p>
+      </section>
+
+      <section id="desktop-darkroom" tabindex="-1">
+        <h2>Desktop &amp; browser darkroom</h2>
+        <p>The desktop app and the <a href="https://fotufilm.com/demo/">browser editor</a> share one workspace: the <strong>Films</strong> and <strong>Presets</strong> library on the left, the live canvas and open-photo strip in the center, and the four-stage <strong>Darkroom</strong> inspector on the right. Drag the divider between the canvas and either sidebar to resize panels (double-click or press <kbd>Return</kbd> on a focused divider to reset; the canvas always retains at least 420 px).</p>
+        <p>Above the <strong>Darkroom</strong> heading, a live chart displays the edit’s RGB tone curve from 0 to 255 through the film, output medium, and grade, overlaid on a histogram of the developed picture. Small <strong>?</strong> buttons beside labels reveal context-aware explanations for the active film and medium.</p>
+
+        <h3>Four darkroom stages</h3>
+        <ol>
+          <li><strong>Film (<kbd>⌘1</kbd>):</strong> Select a stock in the library, then set its physical <strong>Film Format</strong>, <strong>Expired</strong> age, and <strong>Halation</strong> controls.</li>
+          <li><strong>Expose (<kbd>⌘2</kbd>):</strong> Adjust scene <strong>Exposure</strong>, <strong>Highlights</strong>, <strong>Shadows</strong>, <strong>Camera Preflash</strong>, <strong>Source Illuminant</strong>, <strong>Temperature</strong>, <strong>Tint</strong>, <strong>Saturation</strong>, <strong>Vibrance</strong>, optical <strong>Filters</strong>, and <strong>Lens Correction</strong>—all acting in scene-linear light before the emulsion responds. Below them, the three-way <strong>Grade</strong> (<strong>Shadows</strong>, <strong>Midtones</strong>, <strong>Highlights</strong>) and <strong>Black Point</strong> / <strong>White Point</strong> sliders shape the finished print without clipping.</li>
+          <li><strong>Develop (<kbd>⌘3</kbd>):</strong> Set measured <strong>Push / Pull</strong> development and <strong>Bleach Bypass</strong>, choose between <strong>Standard</strong> and crystal-level <strong>Film</strong> grain models, and adjust interlayer <strong>Couplers</strong>, <strong>Separation</strong>, <strong>Edge Contrast</strong>, and chromatic fringes.</li>
+          <li><strong>Print (<kbd>⌘4</kbd>):</strong> Choose the <strong>Output Medium</strong> (defaulting to <strong>Match Film</strong> for new edits), <strong>Viewing Illuminant</strong>, <strong>Paper Surface</strong>, optical <strong>Enlarger</strong> / <strong>Simulated Printer</strong> lamp settings, and <strong>Frame</strong> borders, then export.</li>
+        </ol>
+
+        <h3>Canvas tools, library &amp; batch export</h3>
+        <ul>
+          <li><strong>Selective (<kbd>⌘5</kbd>) &amp; Crop (<kbd>⌘6</kbd> / <kbd>C</kbd>):</strong> Sample a point to isolate similar <strong>Color</strong> or <strong>Light</strong> (plus automatic <strong>Subject</strong> masks on macOS), or crop with locked aspect ratios, straighten, perspective tilt, and independent four-corner handles. Adjustments travel with undo, saved edits, and full-resolution exports.</li>
+          <li><strong>Auto Adjust (<kbd>⌘⇧A</kbd> / <kbd>Ctrl+Shift+A</kbd>):</strong> Computes Exposure, Highlights, and Shadows from regional scene brightness and the active film’s latitude; switching films while Auto is active recalculates automatically.</li>
+          <li><strong>Library (<kbd>L</kbd>) &amp; Strip:</strong> Add folders on disk to browse JPEG, PNG, WebP, AVIF, HEIC, TIFF, EXR, camera RAW, and video files with instant embedded-preview thumbnails, 1–5 star ratings, filename search, and automatic edit persistence. On desktop, opening a single file also loads sibling media from its folder into the bottom strip.</li>
+          <li><strong>Floating Histogram (<kbd>H</kbd>):</strong> Switch between Log or Linear counts and RGB, Luma, Chroma, OKLab L, or OKLab a/b views.</li>
+          <li><strong>Tiled previews &amp; Export All:</strong> Large photos and zoomed previews render in overlapping tiles that include full grain and halation neighborhoods so tile seams never appear. When multiple photos are open on desktop, <strong>Export All</strong> develops and encodes them into a target folder concurrently while pipelining decode, GPU/CPU development, and file encoding.</li>
+          <li><strong>Settings (<kbd>⌘,</kbd>):</strong> Opens a dedicated window on macOS with <strong>General</strong>, <strong>Output</strong> (including <strong>Full</strong> vs. <strong>Fast</strong> video quality), and <strong>Film Model</strong> defaults.</li>
+        </ul>
+      </section>
+
+      <section id="mobile-editor" tabindex="-1">
+        <h2>Mobile &amp; compact editor</h2>
+        <p>On phones and narrow viewports, the darkroom places the photograph between a clean top bar (<strong>Add</strong>, <strong>Undo</strong>, <strong>Redo</strong>, <strong>More</strong>, <strong>Export</strong>) and a bottom row of editing groups: <strong>Film Strip</strong>, <strong>Grain</strong>, <strong>Lens</strong>, <strong>Print</strong>, <strong>Light &amp; Color</strong>, <strong>Select</strong>, and <strong>Crop</strong> (or <strong>Film Strip</strong>, <strong>Negative</strong>, <strong>Print</strong>, <strong>Light &amp; Color</strong>, and <strong>Crop</strong> for scanned negatives).</p>
+        <p>Tapping any group opens a resizable sheet with tabbed subpages. Sliders track relative finger movement from wherever you touch and pause subtly at default values. Pinch-to-zoom refines only the visible viewport at full device-pixel resolution once movement settles for 300 ms, while preserving full-frame grain coordinates and whole-photo tone metering.</p>
+        <p>On iPhone, video export defaults to <strong>Faster Export</strong> with <strong>Maximum Detail</strong> selectable in export options, and camera stills develop at approximately 12 MP with Legacy halation.</p>
+      </section>
+
+      <section id="controls" tabindex="-1">
+        <h2>Control reference</h2>
+        <p>Every darkroom control in panel order. Controls that do not apply to the active film stock or output medium are automatically hidden.</p>
+
+        <h3>Film</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Film controls">
+          <table>
+            <thead><tr><th>Control</th><th>Description</th><th>Default</th></tr></thead>
+            <tbody data-controls="film">
+              <tr><td>Film</td><td>Selects the emulsion. Normal preserves the source frame without film transformation.</td><td>Starting stock</td></tr>
+              <tr><td>Format</td><td>Sets physical negative dimensions. Smaller formats increase grain enlargement and spatial halation reach.</td><td>Match the Film</td></tr>
+              <tr><td>Grain</td><td>Scales calibrated silver or dye-cloud grain variance. Black-and-white films use continuous silver texture so individual samples do not appear as dots.</td><td>1.00×</td></tr>
+              <tr><td>Mottle</td><td>Modulates low-frequency grain clump covariance.</td><td>Film’s Own</td></tr>
+              <tr><td>Grain Size</td><td>Magnifies the Film grain model's crystals and dye clouds, scaling their fluctuation so the sheet's RMS granularity at the 48 µm aperture holds.</td><td>1.00×</td></tr>
+              <tr><td>Colour Grain</td><td>Mixes each layer's Film grain toward the layers' mean at constant variance, from independent colour grain to a single shared grain.</td><td>100%</td></tr>
+              <tr><td>Red Layer</td><td>Scales the red-sensitive layer's grain in the Film grain model, leaving the other layers alone.</td><td>1.00×</td></tr>
+              <tr><td>Green Layer</td><td>Scales the green-sensitive layer's grain in the Film grain model, leaving the other layers alone.</td><td>1.00×</td></tr>
+              <tr><td>Blue Layer</td><td>Scales the blue-sensitive layer's grain in the Film grain model, leaving the other layers alone.</td><td>1.00×</td></tr>
+              <tr><td>Scan Softness</td><td>Sets the scanning aperture the Film grain model averages each pixel over, relative to the pixel pitch.</td><td>1.00×</td></tr>
+              <tr><td>Grain Model</td><td>Selects the film grain simulation method: Standard (fast calibrated RMS noise) or Film (the stock's crystals at fixed places on the emulsion, with each pixel the light through its patch of film).</td><td>Standard</td></tr>
+              <tr><td>Halation</td><td>Controls back-surface reflection and scatter around high-contrast exposure boundaries.</td><td>+0.0 EV</td></tr>
+              <tr><td>Halation Return</td><td>Sets the red returned/direct exposure percentage and preserves the film’s return colour balance. CineStill 800T and 400D start at their measured 3%; raise it toward 10–15% for the heavier glow of web scans. Use Film Return restores the selected film’s value.</td><td>Selected film (CineStill: 3%)</td></tr>
+              <tr><td>Halo Colour</td><td>Shifts negative halation toward source light spectrum.</td><td>0%</td></tr>
+              <tr><td>Return Spectrum</td><td>Selects base reflectance spectral weighting.</td><td>Flat</td></tr>
+              <tr><td>Base Haze</td><td>Blurs the returned light by the base's impurity scatter, a Gaussian sigma in micrometres. Both halation models apply it; 0 keeps the film's own figure.</td><td>0 µm</td></tr>
+              <tr><td>Anti-Halation</td><td>Scales the absorption of the Layered Transport construction's anti-halation layer, or the dyed coating standing in for one. Lower lets more light return from the base, so the halo brightens and widens; 0 removes the layer, as on a film with its backing taken off. The amount moves between the film's own calibrated return and the return of the same stack without absorbers at a measured launch.</td><td>100%</td></tr>
+              <tr><td>Base Thickness</td><td>Scales the Layered Transport construction's support. Light returning from the base's back surface travels farther through a thicker base, so the halo's ring widens.</td><td>1.00×</td></tr>
+              <tr><td>Pressure Plate</td><td>Places a camera's pressure plate against the back of a Layered Transport construction. Light the base's back surface lets out returns from the plate, adding to the halo; a film with an opaque backing hides it.</td><td>0%</td></tr>
+              <tr><td>Couplers</td><td>Controls development inhibitor release chemistry for interlayer color separation and edge contrast.</td><td>1.00×</td></tr>
+              <tr><td>Separation</td><td>Scales how far the released inhibitor crosses each interlayer.</td><td>1.00×</td></tr>
+              <tr><td>Edge Contrast</td><td>Scales inhibition acting within a layer across tonal and colour edges, leaving uniform areas unchanged.</td><td>1.00×</td></tr>
+              <tr><td>Fringe Amount</td><td>Spreads a share of inter-layer inhibition farther around colour boundaries.</td><td>0%</td></tr>
+              <tr><td>Fringe Radius</td><td>Sets the broad spread on the film in micrometres.</td><td>100 µm</td></tr>
+              <tr><td>Push</td><td>Adjusts development time using the film's push/pull curves, each measured, carried from a sister film, or estimated from its process.</td><td>+0.0 EV</td></tr>
+              <tr><td>Bleach Bypass</td><td>Retains metallic silver in color negative processing, increasing contrast and lowering dye saturation.</td><td>0%</td></tr>
+              <tr><td>Expired</td><td>Simulates room-temperature aging: speed loss, baseline fog density, increased grain, and layer sensitivity drift.</td><td>Fresh</td></tr>
+              <tr><td>Long Exposure</td><td>Evaluates the emulsion's measured reciprocity failure characteristics under low-intensity long exposures.</td><td>Off</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Lens</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Lens controls">
+          <table>
+            <thead><tr><th>Control</th><th>Description</th><th>Default</th></tr></thead>
+            <tbody data-controls="lens">
+              <tr><td>Filters</td><td>An ordered stack of absorbing and diffusion filters before film exposure.</td><td></td></tr>
+              <tr><td>RAW Corrections</td><td>When on, camera RAW files decode with manufacturer lens corrections where supported, using the camera's default crop. Turning it off shows the uncorrected sensor capture — including native lens distortion, corner falloff, and on Linux the full uncropped sensor edges — so those optical characteristics carry into the print. Choosing Film Border or Film Border Positive turns this off automatically. On Mac and iPhone, Core Image always delivers the camera's default crop. Manual Lens Correction settings still apply when enabled. Included in saved edits and exports.</td><td>On</td></tr>
+              <tr><td>Lens Correction</td><td>Enables the matched lens profile or the calibrated camera profile.</td><td>Off</td></tr>
+              <tr><td>Lens</td><td>Identifies the matched lens model.</td><td>Matched</td></tr>
+              <tr><td>Amount</td><td>Sets overall correction intensity.</td><td>100%</td></tr>
+              <tr><td>Distortion</td><td>Corrects or introduces radial barrel and pincushion distortion.</td><td>+0.00</td></tr>
+              <tr><td>Vignetting</td><td>Compensates for peripheral illumination falloff.</td><td>+0.00</td></tr>
+              <tr><td>Red / Cyan</td><td>Corrects lateral chromatic aberration by scaling the red channel radially.</td><td>+0.00</td></tr>
+              <tr><td>Blue / Yellow</td><td>Corrects lateral chromatic aberration by scaling the blue channel radially.</td><td>+0.00</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Light &amp; Grade</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Light and Grade controls">
+          <table>
+            <thead><tr><th>Control</th><th>Description</th><th>Default</th></tr></thead>
+            <tbody data-controls="light">
+              <tr><td>Exposure</td><td>Adjusts exposure in stops (EV) before film simulation.</td><td>+0.0 EV</td></tr>
+              <tr><td>Auto Adjust</td><td>Solves exposure and tone recovery using the native film latitude. Choosing another film recalculates while Auto is active. Disabling Auto retains the solved values; manual exposure or tone edits disengage it.</td><td></td></tr>
+              <tr><td>Highlights</td><td>Scales scene radiance above 18% neutral gray.</td><td>+0.00</td></tr>
+              <tr><td>Shadows</td><td>Scales scene radiance below 18% neutral gray.</td><td>+0.00</td></tr>
+              <tr><td>Regional</td><td>Applies spatially aware contrast compression across adjacent luminance zones.</td><td>On</td></tr>
+              <tr><td>Camera Preflash</td><td>Pre-exposes the camera frame with uniform illumination to lift shadows.</td><td>0%</td></tr>
+              <tr><td>Warmth</td><td>Adjusts scene-light temperature relative to Source Illuminant, without changing RAW decoding.</td><td>+0.00</td></tr>
+              <tr><td>Tint</td><td>Changes the scene spectrum toward green or magenta, perpendicular to the blended blackbody/daylight locus.</td><td>+0.00</td></tr>
+              <tr><td>Source Illuminant</td><td>Defaults to the selected stock's native light, independent of capture metadata. Presets or Custom override only the film-exposure illuminant.</td><td>Stock Native</td></tr>
+              <tr><td>Source Illuminant (K)</td><td>Sets a custom source temperature from 1000 to 25000 K; active when Source Illuminant is Custom.</td><td>6504 K</td></tr>
+              <tr><td>Saturation</td><td>Scales radial chroma across all hues uniformly.</td><td>1.00×</td></tr>
+              <tr><td>Vibrance</td><td>Scales chroma non-linearly, prioritizing muted tones.</td><td>+0.00</td></tr>
+              <tr><td>Encoded Grade</td><td>Grades the sRGB-encoded signal, where a grading suite's corrector works, instead of display-linear light.</td><td>Off</td></tr>
+              <tr><td>Shadows Warmth</td><td>Cool to warm, in the shadows.</td><td>+0.00</td></tr>
+              <tr><td>Shadows Tint</td><td>Magenta to green, in the shadows.</td><td>+0.00</td></tr>
+              <tr><td>Shadows Level</td><td>Adjust the brightness of the shadows.</td><td>+0.00</td></tr>
+              <tr><td>Midtones Warmth</td><td>Cool to warm, in the midtones.</td><td>+0.00</td></tr>
+              <tr><td>Midtones Tint</td><td>Magenta to green, in the midtones.</td><td>+0.00</td></tr>
+              <tr><td>Midtones Level</td><td>Adjust the brightness of the midtones.</td><td>+0.00</td></tr>
+              <tr><td>Highlights Warmth</td><td>Cool to warm, in the highlights.</td><td>+0.00</td></tr>
+              <tr><td>Highlights Tint</td><td>Magenta to green, in the highlights.</td><td>+0.00</td></tr>
+              <tr><td>Highlights Level</td><td>Adjust the brightness of the highlights.</td><td>+0.00</td></tr>
+              <tr><td>Black Point</td><td>Output black level, 0–50% of the encoded signal: where the print's black lands after the grade, on every output medium. Nothing clips.</td><td>0%</td></tr>
+              <tr><td>White Point</td><td>Output white level, 50–100% of the encoded signal: where the print's white lands after the grade, on every output medium. Nothing clips.</td><td>100%</td></tr>
+              <tr><td>Range</td><td>Keeps a share of the stops an HDR photograph records above diffuse white. Light above a knee just under white is compressed in log2 so the brightest highlight lands at the kept range, hue held; 0% fits it to white, 100% keeps all of it.</td><td>100%</td></tr>
+              <tr><td>Roll-Off</td><td>Scales the highlight shaping that fits an HDR photograph's kept range into the film's latitude: 0 adds none and leaves the highlights to the film's shoulder, 1 is the automatic fit, 2 doubles it.</td><td>1.00×</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Print &amp; Frame Borders</h3>
+        <p>In addition to <strong>Paper Border</strong> (4&times;6, 5&times;7, 8&times;10, 5&times;5 in), <strong>Film Border</strong>, <strong>Film Border Positive</strong>, <strong>Slide Mount</strong>, <strong>Carrier Border</strong>, plain mounts, and social canvases (1:1, 4:5, 9:16), the iPhone and Mac apps offer <strong>Emulsion Border</strong>: it renders the unexposed strip of film just outside the camera gate with the stock’s own base/Dmax tone, grain, halation spillover, aperture-dependent gate shadow, and filed-carrier paper transition.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Print controls">
+          <table>
+            <thead><tr><th>Control</th><th>Description</th><th>Default</th></tr></thead>
+            <tbody data-controls="print">
+              <tr><td>Frame</td><td>Choose Film Border for the selected film gauge, Film Border Positive for a negative's film border scanned and inverted around the positive photograph — a dark rebate, light edge printing and black perforations — Slide Mount for a transparency in a 2 × 2 inch card mount, a Paper Border cut at 4 × 6, 5 × 7, 8 × 10 or 5 × 5 inches, Carrier Border for a negative's rebate printed through a filed-out carrier, Emulsion Border for the film's unexposed edge outside the camera gate — the stock's own tone, halation glow and grain — printed with the photograph inside a paper margin, a plain White or Black Mount, or a Square, Portrait or Story posting canvas with the photograph inside a white margin. Film perforations follow physical geometry; documented edge printing and verified sheet-notch codes follow the stock. Included in saved edits and exports.</td><td>None</td></tr>
+              <tr><td>Border Width</td><td>Scales the margin of a Paper Border, Carrier Border, White or Black Mount, or posting canvas, from none at 0% to three times the preset at 300%. A paper sheet keeps its size, so a wider easel margin prints a smaller picture; a mount or canvas grows around the photograph. Film Border, Film Border Positive and Slide Mount follow physical dimensions and have no Border Width. Included in saved edits and exports.</td><td>100%</td></tr>
+              <tr><td>Edge Printing</td><td>On, a Film Border or Film Border Positive carries the stock's documented edge printing for the gauge — its name and codes, the frame numbers and, on 135 negatives with a DX number, the DX barcode. Off leaves the rebate blank, as on film sold without edge printing; the developed rebate keeps its fog, grain and glow either way. Offered only for stocks with documented edge printing. Included in saved edits and exports.</td><td>On</td></tr>
+              <tr><td>Frame Number</td><td>Sets which frame of the roll a Film Border or Film Border Positive is cut from, 0 to 38: the printed frame number and half-frame number (12 and 12A) and the frame encoded in a 135 negative's DX barcode follow it. The stock's name and codes stay. Offered for stocks whose edge printing numbers its frames; the default is frame 1. Included in saved edits and exports.</td><td>0</td></tr>
+              <tr><td>Frames</td><td>Exposes one photograph across up to four frames' length of a 135 or 120 Film Border or Film Border Positive, as a panoramic camera or 135 in a medium-format camera does: one unbroken picture, its aperture running on by the gauge's frame advance for each frame. The photograph is cropped to that long aperture and placed by Framing. The roll's edge printing runs along with it, each frame's length carrying its own numbers and DX code, counting on from Frame Number. Motion-picture gauges, sheet film and instant film keep one frame. Included in saved edits and exports.</td><td>1 frame</td></tr>
+              <tr><td>Camera</td><td>Sets the camera a 135 Film Border or Film Border Positive was exposed in. 35mm or Panoramic Camera, the default, keeps the picture between the perforation rows, as a 35mm camera's gate or a panoramic camera's wider one does. Medium-Format Back runs it across the whole width of the film, as 135 loaded in a medium-format camera is exposed: the perforations are punched through the picture and the edge printing lies over it, the denser of the two showing. With Frames, the picture is as long as that many frames of the roll. Included in saved edits and exports.</td><td>35mm or Panoramic Camera</td></tr>
+              <tr><td>Output Medium</td><td>Selects the print paper, projection print, scan, display reference or the negative itself.</td><td>Digital Reference</td></tr>
+              <tr><td>Viewing Illuminant</td><td>Changes the viewing lamp without re-timing the developed print; digital media ignore it.</td><td>Medium reference</td></tr>
+              <tr><td>Paper Surface</td><td>Selects a reflection paper's base tone and surface viewing glare: Clean keeps the pure 0/45° reference white with zero glare; Glossy, Lustre and Matte render the paper stock's base reflectance with progressive diffuse surface scatter in the shadows. Ignored outside reflection print media.</td><td>Clean</td></tr>
+              <tr><td>Channel Contrast Match</td><td>Optional digital channel-contrast correction. Off by default to preserve measured slopes; this is not a physical printer-light control.</td><td>0%</td></tr>
+              <tr><td>Red Light</td><td>Cinema print film only, from a negative. The release printer's red light in printer points: 25 prints the stock's aim, each point is 0.025 log exposure and more red light adds cyan to the print.</td><td>25</td></tr>
+              <tr><td>Green Light</td><td>Cinema print film only, from a negative. The release printer's green light in printer points: 25 prints the stock's aim, each point is 0.025 log exposure and more green light adds magenta to the print.</td><td>25</td></tr>
+              <tr><td>Blue Light</td><td>Cinema print film only, from a negative. The release printer's blue light in printer points: 25 prints the stock's aim, each point is 0.025 log exposure and more blue light adds yellow to the print.</td><td>25</td></tr>
+              <tr><td>Negative Viewing</td><td>Choose how negative output is displayed.</td><td>Light Box</td></tr>
+              <tr><td>Screen Conversion</td><td>Film on Digital Reference: fixed Reference Exposure, Graded Print, or per-frame Auto Levels (default). On a positive the graded styles set white from the clear base or the frame's brightest content.</td><td>Auto Levels</td></tr>
+              <tr><td>Paper Grade</td><td>Variable-contrast paper grade, 0–5, for Graded Print and Auto Levels on Digital Reference; grade 2 is the calibrated curve. Negatives only.</td><td>2.0</td></tr>
+              <tr><td>Scan Exposure</td><td>Exposure of the Digital Reference conversion in stops, on top of the chosen style; positive lightens. On a negative it is the print exposure, on a positive the scanner's gain. On Lab Scan it is the scanner's density key, after its per-frame setup: lightening moves the frame up the film's own curve, darkening deepens the scan, so shadows keep their separation.</td><td>+0.0 EV</td></tr>
+              <tr><td>Red Band</td><td>Digital Reference colour films only, negatives and slides. Places the red receiver band's peak; its measured paper shape moves with it, and the neutral axis is held. Black-and-white silver reads the same through any band.</td><td>700 nm</td></tr>
+              <tr><td>Green Band</td><td>Digital Reference colour films only, negatives and slides. Places the green receiver band's peak; its measured paper shape moves with it, and the neutral axis is held. Black-and-white silver reads the same through any band.</td><td>545 nm</td></tr>
+              <tr><td>Blue Band</td><td>Digital Reference colour films only, negatives and slides. Places the blue receiver band's peak; its measured paper shape moves with it, and the neutral axis is held. Black-and-white silver reads the same through any band.</td><td>470 nm</td></tr>
+              <tr><td>Cyan / Red</td><td>Digital Reference and Lab Scan colour negatives only. Positive reduces red, negative adds it: on Digital Reference after the per-frame levels and before the output curve, on Lab Scan in the light the film's red-sensitive layer receives, so a correction is the same from shadows to highlights. Relative units -1 to +1, not scanner steps.</td><td>+0.00</td></tr>
+              <tr><td>Magenta / Green</td><td>Digital Reference and Lab Scan colour negatives only. Positive reduces green, negative adds it: on Digital Reference after the per-frame levels and before the output curve, on Lab Scan in the light the film's green-sensitive layer receives, so a correction is the same from shadows to highlights. Relative units -1 to +1, not scanner steps.</td><td>+0.00</td></tr>
+              <tr><td>Yellow / Blue</td><td>Digital Reference and Lab Scan colour negatives only. Positive reduces blue, negative adds it: on Digital Reference after the per-frame levels and before the output curve, on Lab Scan in the light the film's blue-sensitive layer receives, so a correction is the same from shadows to highlights. Relative units -1 to +1, not scanner steps.</td><td>+0.00</td></tr>
+              <tr><td>Dodging</td><td>Lab Scan negatives only. On a frame whose content reaches further from its median than a print holds, the scanner holds broad highlights down and opens deep shadows, each region by its own brightness, keeping local contrast. 0 turns it off, 1 is the scanner's own, 2 doubles it.</td><td>1.00×</td></tr>
+              <tr><td>Scanner Look</td><td>Lab Scan negatives only. 1 finishes the scan the way a minilab scanner's processing does: a deeper black, cool cyan-blue shadows in near-neutral colours, foliage turned toward teal and muted, cyans and blues turned toward cyan, and reds and oranges turned slightly toward yellow. 0 delivers the neutral characterized scan.</td><td>100%</td></tr>
+              <tr><td>Highlight Detail</td><td>Gives more printing light where the film would print near white, the same amount on every colour record, so highlights roll toward the white with their own separation and colour instead of clipping. Negatives, slides and black-and-white alike; not applied to the viewed negative or the Cineon Log scan.</td><td>0%</td></tr>
+              <tr><td>Shadow Detail</td><td>Holds back the printing light where the film would print dark, the same amount on every colour record, so crushed shadows return with their own separation and colour while black stays black. The hold eases in from mid-grey, so the shadows lift smoothly rather than leaving a step in the tone curve. Negatives, slides and black-and-white alike; not applied to the viewed negative or the Cineon Log scan.</td><td>0%</td></tr>
+              <tr><td>Enlarger</td><td>Chooses a diffuser or condenser head for an enlarged reflection print.</td><td>Diffuser</td></tr>
+              <tr><td>Simulated Printer</td><td>Enables a synthetic tungsten printer with fixed reference calibration.</td><td>Off</td></tr>
+              <tr><td>Lamp Temperature</td><td>Changes the spectrum illuminating the negative.</td><td>3200 K</td></tr>
+              <tr><td>Paper Exposure</td><td>One stop doubles the light exposing the paper: negative paper darkens and positive paper lightens.</td><td>+0.0 EV</td></tr>
+              <tr><td>Magenta Filter</td><td>Synthetic magenta filtration in optical density, not manufacturer dial units.</td><td>0.40 OD</td></tr>
+              <tr><td>Yellow Filter</td><td>Synthetic yellow filtration in optical density, not manufacturer dial units.</td><td>0.50 OD</td></tr>
+              <tr><td>Printer Preflash</td><td>Pre-exposes the print paper with uniform illumination to soften highlights without affecting maximum black.</td><td>0%</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Crop &amp; Selective</h3>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Frame geometry and selective controls">
+          <table>
+            <thead><tr><th>Control</th><th>Description</th><th>Default</th></tr></thead>
+            <tbody data-controls="frame">
+              <tr><td>Crop</td><td>Chooses the part of the frame the print is made from.</td><td></td></tr>
+              <tr><td>Straighten</td><td>Rotates the frame off level by up to fifteen degrees.</td><td>+0.0°</td></tr>
+              <tr><td>Vertical</td><td>Tilts the picture plane about the horizontal axis.</td><td>+0.0°</td></tr>
+              <tr><td>Horizontal</td><td>Tilts the picture plane about the vertical axis.</td><td>+0.0°</td></tr>
+              <tr><td>Rotate</td><td>Turns the frame in quarter turns.</td><td>Upright</td></tr>
+              <tr><td>Flip</td><td>Mirrors the frame left to right.</td><td>Off</td></tr>
+              <tr><td>Selective</td><td>Develops a colour, a light or a subject differently from the rest of the frame.</td><td></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="scene-light" tabindex="-1">
+        <h2>Scene light, RAW &amp; wide-gamut media</h2>
+        <h3>Source Illuminant &amp; white balance</h3>
+        <p><strong>Source Illuminant</strong> defaults to <strong>Stock Native</strong> for RAW photos, processed photos, and video, exposing each stock under its calibrated reference lamp (such as 3200 K tungsten for Vision3 500T or 5500 K daylight for Portra 400). Choose a daylight/tungsten preset or <strong>Custom</strong> (1000–25000 K) to simulate shooting under mismatched lighting. <strong>Temperature</strong> (relative mired shift; 6504 is neutral) and <strong>Tint</strong> refine the scene light without altering the enlarger lamp or <strong>Viewing Illuminant</strong>.</p>
+        <p>In the CLI, pass <code>--scene-kelvin 3200</code> to select tungsten explicitly, along with <code>--wb</code> and <code>--tint</code>. Swift callers can also pass an exact capture CIE xy white or an 81-sample spectrum (380–780 nm at 5 nm).</p>
+
+        <h3>Camera RAW, HDR JPEG, TIFF, PNG, EXR &amp; Video</h3>
+        <ul>
+          <li><strong>Camera RAW:</strong> Apple hosts decode RAW via Core Image; Linux, Android, and Web hosts decode via LibRaw 0.22.2 in linear Rec.2020 with highlight recovery, DNG baseline exposure, and bundled measured camera spectral profiles where available. See the <a href="../Sources/CFotufilmCodecs/README.md">portable codec guide</a> for bounded memory budgets.</li>
+          <li><strong>HDR Gain-Map JPEG:</strong> ISO and Adobe gain-map JPEGs open in full scene-linear range. Under <strong>Expose &rarr; Source Interpretation</strong>, choose <strong>Automatic</strong> / <strong>Full Range</strong> to retain highlight headroom above diffuse white or <strong>Standard Range</strong> for the SDR base image.</li>
+          <li><strong>16-bit PNG, Bounded TIFF &amp; Linear EXR:</strong> Dedicated decoders preserve 16-bit PNGs, 1/2/4/8/16-bit integer and 32-bit float TIFFs (with embedded ICC profiles via Little CMS), and single-part half/float32 OpenEXR scenes up to 120 MP without 8-bit canvas clamping.</li>
+          <li><strong>Still &amp; DPX Export:</strong> Export 8-bit PNG, JPEG, WebP, HEIC (Apple), lossless <strong>16-bit Display P3 TIFF</strong>, or—when Output Medium is set to <strong>Cineon Log</strong>—<strong>10-bit Cineon DPX</strong> (0.002 D per code value, mid-gray at 445) for downstream grading.</li>
+          <li><strong>Video &amp; Camera Log:</strong> Import MP4, MOV, M4V, WebM, or MKV clips, set trim points, and decode Standard SDR/HDR or 10 camera-log formats (<code>Apple Log</code>, <code>Apple Log 2</code>, <code>S-Log3</code>, <code>S-Log2</code>, <code>F-Log</code>, <code>F-Log2</code>, <code>F-Log2 C</code>, <code>V-Log</code>, <code>HLG</code>) directly into scene-linear Rec.2020 on Metal or WebGPU.</li>
+        </ul>
+      </section>
+
+      <section id="print-models" tabindex="-1">
+        <h2>Print models, Digital Reference &amp; enlargers</h2>
+        <h3>Physical papers &amp; cinema release prints</h3>
+        <p><strong>Output Medium</strong> includes nine digitized photographic papers and motion-picture release print stocks—<strong>Kodak Ektacolor Edge</strong> (<code>ektacolor-edge</code>), <strong>Kodak Professional Endura Premier</strong> (<code>endura-premier</code>), <strong>Fujicolor Crystal Archive Type CA</strong> (<code>crystal-archive</code>), <strong>Kodak Vision 2383</strong> (<code>vision-2383</code>), <strong>Kodak Vision Premier 2393</strong> (<code>vision-2393</code>), <strong>Fujifilm ETERNA-CP 3513DI</strong> (<code>eterna-cp</code>), <strong>Fujifilm ETERNA-CP 3521XD</strong> (<code>eterna-cp-3521xd</code>), <strong>Kodak EXR 5386</strong> (<code>exr-5386</code>), and <strong>Agfa CP30</strong> (<code>agfa-cp30</code>)—plus two positive reversal papers, <strong>Ilfochrome Classic CPS.1K</strong> (<code>ilfochrome-cps-1k</code> / <code>cibachrome</code>) and <strong>CLM.1K</strong> (<code>ilfochrome-clm-1k</code>). See <a href="print-stocks.md">print-stocks.md</a> for modeling details.</p>
+        <p>Cinema release prints time mid-gray to each print stock’s gross Status A LAD aim (~1.0 density above clear film) and expose <strong>Red Light</strong>, <strong>Green Light</strong>, and <strong>Blue Light</strong> printer points (1–50, aim 25-25-25, 0.025 log E per point; CLI <code>--printer-red</code>, <code>--printer-green</code>, <code>--printer-blue</code>). <strong>Viewing Illuminant</strong> changes only the viewing lamp with chromatic adaptation to display white.</p>
+
+        <h3>Digital Reference &amp; Lab Scan</h3>
+        <ul>
+          <li><strong>Digital Reference (<code>--paper screen</code>):</strong> Converts negatives and slides through an idealized spectral receiver with three <strong>Screen Conversion</strong> modes—<strong>Auto Levels</strong> (default lab-style per-frame timing), <strong>Graded Print</strong>, and fixed <strong>Reference Exposure</strong>—plus <strong>Paper Grade</strong> (0–5, <code>--screen-grade</code>), <strong>Scan Exposure</strong> (<code>--screen-exposure</code>), and <strong>Cyan/Red</strong>, <strong>Magenta/Green</strong>, <strong>Yellow/Blue</strong> trim (<code>--screen-cyan</code>, <code>--screen-magenta</code>, <code>--screen-yellow</code>).</li>
+          <li><strong>Lab Scan:</strong> Emulates a minilab scanner’s per-frame setup, automatic channel leveling, regional highlight/shadow dodging, and signature color finishing (adjustable via <strong>Dodging</strong> and <strong>Scanner Look</strong>).</li>
+        </ul>
+
+        <h3>Enlarger heads &amp; simulated tungsten printer</h3>
+        <p>On enlarged reflection prints, <strong>Enlarger</strong> (<code>--enlarger diffuser|condenser</code>) switches between diffuse density reading (<strong>Diffuser</strong>) and collimated Callier-effect contrast (<strong>Condenser</strong>, strongest on silver B&amp;W negatives and bleach-bypassed color negatives).</p>
+        <p>Enabling <strong>Simulated Printer</strong> (CLI <code>--printer simulated-tungsten</code>) activates an illustrative Planckian tungsten lamp (<code>--printer-lamp</code> 2800–3600 K), relative paper exposure (<code>--printer-ev</code> &plusmn;6 EV), and synthetic optical-density filtration (<code>--printer-m</code>, <code>--printer-y</code>):</p>
+        <pre><code>swift run fotufilm input.jpg output.jpg --stock portra400 --paper ektacolor-edge \
+  --printer simulated-tungsten --printer-lamp 3200 --printer-ev 0.5 --printer-m 0.40 --printer-y 0.50</code></pre>
+
+        <h3>Print auto-exposure &amp; neutral eyedropper</h3>
+        <p>In the <strong>Print</strong> panel, <strong>Auto Exposure</strong> (CLI <code>--auto-print-exposure</code>) times the active print stage—<strong>Scan Exposure</strong> on Digital Reference or Lab Scan, <strong>Paper Exposure</strong> on an optical enlarger, or uniform <strong>Red/Green/Blue Light</strong> steps on cinema release print—without moving camera/film <strong>Exposure</strong> (<code>--ev</code>), preserving an underexposed or overexposed negative’s true toe, shoulder, grain, and dye character.</p>
+        <p><strong>Pick Neutral</strong> (CLI <code>--balance-print x,y</code> in normalized <code>0…1</code> coordinates from top-left) samples a grain-averaged patch on the rendered print and solves green-anchored print colour filtration so the picked grey or off-white renders neutral: <strong>Cyan / Red</strong> and <strong>Yellow / Blue</strong> with <strong>Magenta / Green</strong> held at <code>0</code> on Digital Reference and Lab Scan, dichroic <strong>Magenta</strong> and <strong>Yellow</strong> filters with exposure compensation on optical enlargers, and <strong>Red</strong> / <strong>Blue</strong> lights with <strong>Green</strong> anchored on cinema release prints.</p>
+      </section>
+
+      <section id="scanned-negatives" tabindex="-1">
+        <h2>Scanned negatives &amp; roll calibration</h2>
+        <p><strong>Import Scanned Negative…</strong> treats an unadjusted camera RAW, TIFF, PNG, or JPEG scan of developed film as a negative halfway through the pipeline, feeding recovered densities directly into the print stage while preserving the film’s real grain and halation. Choose a matching negative stock to print through physical papers, or select <strong>Normal</strong> for direct base-inverted positive editing.</p>
+        <ul>
+          <li><strong>Film Base &amp; Light Frame:</strong> Sample unexposed clear film with <strong>Pick Clear Film</strong>, or draw a rectangle over the film's edge or the gap between two frames with <strong>Pick Clear Film Area</strong>, which takes the clearest film inside it. Optionally supply a bare-light reference frame on desktop to flatten backlight falloff. The holder around the film prints white, as the paper under a negative carrier stays.</li>
+          <li><strong>Picture Area:</strong> <strong>Select Picture Area</strong> shows four corners to drag to the picture's own corners, inside the film's edges and the holder. The frame is then measured on all of it, whatever it is cropped to; without an area it is measured on the middle of the cropped frame. <strong>Use on Every Frame of the Roll</strong> puts the area on the roll's other frames.</li>
+          <li><strong>Scan Setup &amp; Correction:</strong> Specify <strong>Scanned With</strong> (<code>Auto</code> camera profile or <code>Film Scanner</code>), <strong>Scanned Under</strong> (<code>White LED Panel</code>, <code>Phone or Tablet Screen</code>, <code>Halogen Lamp</code>, or merged <code>Red, Green and Blue LEDs</code>), <strong>Colour Separation</strong> (0–1 dye-crosstalk inversion), <strong>Density Strength</strong> (50–150%, multiplies the scan's densities over the clear film: raise it where a scan prints flat, lower it where it prints hard), and <strong>Measure Flare</strong> (0–2% stray light).</li>
+          <li><strong>Roll Balance:</strong> In a folder of negative scans, open the <strong>Roll</strong> tab and click <strong>Measure Roll</strong> to read what the roll's frames share: the colour of its clear film, what its pictures come to taken together, and inter-channel contrast. A measured roll's frames are balanced on it (<strong>Balance</strong>: <code>Roll</code>), so a frame filled by one colour keeps it and warm light stays warm; <code>Frame</code> balances a frame on its own tones or on a neutral picked with <strong>Pick Neutral</strong>, and <code>None</code> leaves the film as it reads. Scans imported together into one folder are measured as they open. See <a href="scanned-negatives.md">scanned-negatives.md</a> and <a href="automatic-negative-conversion.md">automatic-negative-conversion.md</a> for input requirements and library APIs.</li>
+        </ul>
+      </section>
+
+      <section id="halation-grain" tabindex="-1">
+        <h2>Film packs, sampled curves, halation &amp; grain</h2>
+        <p>Thirty-three bundled profiles use schema version 2 smooth cubic interpolation across every validated point of their digitized characteristic curves (cached for real-time Metal rendering; see <a href="performance-sampled-curves.md">performance-sampled-curves.md</a>). Custom packs loaded in the Mac app are shared automatically with the Resolve and Final Cut plug-ins on the same user account after restarting the NLE.</p>
+
+        <h3>Halation models &amp; return</h3>
+        <p><strong>Halation Model</strong> offers <strong>Legacy</strong> (default) and experimental <strong>Layered Transport</strong>, which traces wavelength-dependent scatter through multi-layer film stacks (see <a href="layered-transport.md">layered-transport.md</a>; CLI <code>--transport-backend cpu|metal</code>). <strong>Halation Return</strong> (<code>--halation-return</code> 0–100) sets red returned/direct exposure percentage: CineStill 800T and 400D start at their measured 3% and can be raised toward 10–15% for heavier scan glow.</p>
+
+        <h3>Adjacency &amp; chromatic fringes</h3>
+        <p>The CLI supports <code>--adjacency-model gaussian|screened-diffusion</code> (or <code>FotufilmEngine.Options.adjacencyModel</code> in Swift) for edge development effects, and <strong>Fringe Amount</strong> / <strong>Fringe Radius</strong> (<code>--fringe-amount</code>, <code>--fringe-radius</code>) spread interlayer inhibition across 20–300 &mu;m neighborhoods around color boundaries.</p>
+
+        <h3 id="crystal-populations">Authoring crystal populations</h3>
+        <p>Every film pack provides a required <code>crystalGrainPopulation</code> object for the physical <strong>Film</strong> grain model (<code>--grain-model film</code>; see <a href="film-grain.md">film-grain.md</a>):</p>
+        <pre><code>"crystalGrainPopulation": {
+  "radiusSpan": 3,
+  "sublayerShares": [0.20, 0.25, 0.25, 0.30],
+  "coatingDensityScale": 1
+}</code></pre>
+        <p><code>radiusSpan</code> (1–20) sets the largest-to-smallest crystal radius ratio across sensitivity classes, <code>sublayerShares</code> supplies four positive fractions summing to 1, and <code>coatingDensityScale</code> (0.25–4, keep <code>1</code> to preserve measured RMS granularity) scales effective crystal count inversely against per-crystal dye yield. Bundled profiles use <code>radiusSpan: 6</code>, equal <code>0.25</code> shares, and <code>coatingDensityScale: 1</code>.</p>
+      </section>
+
+      <section id="plugins" tabindex="-1">
+        <h2>Video plug-ins &amp; Resolve controls</h2>
+        <p>Both DaVinci Resolve (OpenFX) and Final Cut Pro / Motion (FxPlug) group parameters in optical order: <strong>Input</strong>, <strong>Film</strong>, <strong>Light &amp; Colour</strong>, <strong>Lens &amp; Filters</strong>, <strong>Development</strong>, <strong>Grain</strong>, <strong>Halation</strong>, <strong>Colour Separation</strong>, <strong>Output</strong>, and <strong>Pipeline</strong>. Read-only status rows (<strong>Resolved Format</strong>, <strong>Resolved Medium</strong>, <strong>Effective Renderer</strong>) confirm active pipeline state.</p>
+        <p>Prefer wide-gamut log or linear timelines (DaVinci Wide Gamut / Intermediate, ACEScct, ACEScg, or Final Cut Wide Gamut HDR) over Rec.709/sRGB so specular highlights above diffuse white reach the halation and film shoulder stages intact. In Resolve, choose <strong>Color Management: Fotufilm</strong> to decode camera log (such as Apple Log) and encode display output (such as Rec.709 / Gamma 2.4) in a single node without external CSTs, or keep <strong>Timeline</strong> mode to return the incoming timeline encoding. See the <a href="../resolve/README.md">Resolve guide</a> and <a href="../finalcut/README.md">Final Cut guide</a>.</p>
+
+        <div class="table-wrap" tabindex="0" role="region" aria-label="DaVinci Resolve and Final Cut Pro plug-in controls">
+          <table>
+            <thead><tr><th>Control</th><th>Behavior</th></tr></thead>
+            <tbody data-controls="resolve">
+              <tr><td>Color Management</td><td>Timeline reads and returns Timeline Color Space, preserving existing grades. Fotufilm converts the selected Input Color Space to scene light, develops the film, and encodes the selected Output Color Space. Match the pixels reaching this node; upstream host conversions still count. Do not add another display tone map after a finished print.</td></tr>
+              <tr><td>Timeline Color Space</td><td>What this node is being handed — the one control that is not taste. The film model is scene-referred in linear Rec.2020: mid-grey at 0.18, specular highlights above 1.0. The input is decoded to that and the result encoded back, so a wrong setting shows the emulsion the wrong light and lands the characteristic curves whole stops off. Auto reads the space the host tags the clip with, where the host says. A display-referred space (Rec.709, sRGB) clips at diffuse white, leaving halation nothing bright to scatter; a wide-gamut log or linear timeline keeps the highlights the model was built for.</td></tr>
+              <tr><td>Input Color Space</td><td>The actual input pixels, after any upstream nodes or host color management. In an unmanaged DaVinci YRGB project, camera log can enter directly without an input CST. Only used in Fotufilm mode; Print Only receives density data and ignores this setting.</td></tr>
+              <tr><td>Output Color Space</td><td>Encode the finished print into this space without another tone map. Match Resolve's monitoring and export settings to it. Only used in Fotufilm mode; Negative Only writes density data and ignores this setting. Texture Only returns scene light in this space.</td></tr>
+              <tr><td>Stock</td><td>The emulsion. Each is a measured stock: its own spectral sensitivity, characteristic curves, couplers, halation and granularity.</td></tr>
+              <tr><td>Film Format</td><td>The gauge the frame is exposed on. The image height maps onto the gauge's frame height, so a smaller format is enlarged more and shows coarser grain, wider halation and stronger adjacency — the same emulsion at a different magnification. Match Film takes the gauge the chosen stock is known on.</td></tr>
+              <tr><td>Film Frame Coverage (%)</td><td>Short edge of the film frame retained after cropping. 100 uses the full frame; 50 enlarges half the frame. Changes grain, halation and other spatial scales, without cropping pixels. Account for any upstream resize yourself.</td></tr>
+              <tr><td>Exposure</td><td>Camera exposure, in stops.</td></tr>
+              <tr><td>Temperature (K)</td><td>Spectral scene temperature. Lower Kelvin adds warm light. Relative in mired to Source Illuminant; 6504 leaves the selected or stock-native lamp unchanged.</td></tr>
+              <tr><td>Tint</td><td>Green/magenta balance of the illuminant.</td></tr>
+              <tr><td>Highlights</td><td>Scene-referred highlight recovery, applied before the film model. Keyed to each pixel's regional brightness, so pulling a sky down moves the sky as one piece.</td></tr>
+              <tr><td>Shadows</td><td>The same shift, fading in below mid-grey.</td></tr>
+              <tr><td>Regional Tone Mask</td><td>Off, the highlight and shadow shifts key to each pixel's own luminance instead of to the region it sits in. Identical output when both rest at zero.</td></tr>
+              <tr><td>Camera Preflash</td><td>Pre-exposure of the taking film in linear scene radiance units, lifting shadows without shifting highlights.</td></tr>
+              <tr><td>Saturation</td><td>Chroma multiplier applied to the scene before the film responds. 1 leaves it untouched.</td></tr>
+              <tr><td>Vibrance</td><td>Chroma boost weighted toward the least colourful pixels; already-vivid colours are left alone.</td></tr>
+              <tr><td>Source Illuminant</td><td>Light presented to the film; Stock Native follows the selected film's reference. Temperature and Tint adjust this light. Custom sources use a daylight or Planckian spectrum, not a measured LED spectrum.</td></tr>
+              <tr><td>Source Illuminant (K)</td><td>Custom source light before Temperature and Tint; used only when Source Illuminant is Custom.</td></tr>
+              <tr><td>Filter 1</td><td>An absorbing filter on the front of the lens. It is integrated spectrally against the chosen film's own three layer sensitivities, which is why the same filter is a different filter on a different stock — an 85B is a correction on tungsten film and a heavy warm cast on daylight film. It also adds the veiling glare of two more air-glass faces, whatever the Veiling Glare slider says — and that added glare is why this control is live only on the Full stage: no kernel this build carries can measure it in a span that ends at the developed negative.</td></tr>
+              <tr><td>Filter 2</td><td>A second filter, behind the first. They stack in the order given: their transmittances multiply, and the gap between them makes a ghost of its own.</td></tr>
+              <tr><td>Filter 3</td><td>A third filter, behind the second.</td></tr>
+              <tr><td>Metering</td><td>How the exposure was set with those filters fitted. Metered through is the camera's own photopic cell reading the light that got past the glass, and is the default; it can underexpose behind a narrow filter, because the meter does not use the film's sensitivity. Filter factor is the published compensation, worked out against the emulsion, which restores the luminance record without cancelling the colour change. None is a fixed manual exposure, so the light the filter took lands on the film as underexposure. Ignored with no filter fitted, and live only on the Full stage, which is the only span a filter is live in.</td></tr>
+              <tr><td>Diffusion</td><td>A diffusion filter on the front of the lens. A share of the light meets a particle and leaves in a new direction, and the lens images it somewhere else on the frame; the share that missed every particle is untouched, which is why a diffused picture keeps its edges instead of going soft. The black families carry absorbing particles: the blacks still lift and the highlights bloom much less.</td></tr>
+              <tr><td>Diffusion Grade</td><td>The particle loading a product line's 1/8, 1/4, 1/2, 1 and 2 name: one formulation more heavily loaded, so the grade moves how much light takes part and never how far it goes. Ignored with no diffusion filter fitted.</td></tr>
+              <tr><td>Focal Length</td><td>The taking lens's focal length in millimetres, read only by the diffusion filter: a ray deviated by an angle ahead of the lens lands focal length times that angle off its unscattered position, so the same filter glows bigger on a longer lens, exactly as it does in the world. 0 — the default — is the gauge's own normal lens, which is what the grade numbering on a filter's ring is calibrated around.</td></tr>
+              <tr><td>Veiling Glare</td><td>Veiling glare from the taking lens, as a multiplier on the stock's figure. It defaults to 0 because a photographed clip already carries the glare of the lens that shot it, and this stage would veil the shadows a second time. Raise it for light that has met no glass — a render or a synthetic chart — or to stand in for glass worse than the camera's.</td></tr>
+              <tr><td>Filter Coating</td><td>Coating on every fitted absorbing and diffusion filter. Changes transmission and added glare. Multicoated preserves the existing filter look.</td></tr>
+              <tr><td>Push / Pull</td><td>Push or pull conditions for this film's stated developer and process: measured from its own published curves, carried from a sister film's published curves, or estimated from the process's published push response. The control is disabled when the stock pack lists no conditions.</td></tr>
+              <tr><td>Bleach Bypass</td><td>How much of the developed silver the bleach leaves in the negative. The retained silver is a black-and-white image over the colour one: contrast up, chroma down, together.</td></tr>
+              <tr><td>Film Age (years)</td><td>Years the roll sat past its process-by date. Speed falls a stop a decade with the blue-sensitive layer going first, base fog rises, and grain rises with the fog — the muddy, crossed toe of an old roll.</td></tr>
+              <tr><td>Long Exposure (s)</td><td>Exposure duration for the stock's measured reciprocity response. 0 disables the override. Corrections stop at the last measured duration; no motion blur is added. Use the same value in paired Negative Only and Print Only nodes.</td></tr>
+              <tr><td>Grain</td><td>Multiplier on the stock's measured granularity. 0 disables it.</td></tr>
+              <tr><td>Mottle</td><td>Use the stock's coarse grain mixture, or set a custom share. Full mode only.</td></tr>
+              <tr><td>Mottle Amount (%)</td><td>Share of grain variance carried by coarse clumping. Total calibrated granularity is preserved. Custom mottle uses the engine's video delivery size.</td></tr>
+              <tr><td>Grain Animation</td><td>Timeline changes grain each frame. Frozen uses the same field at every time; the texture still responds to changes in the image.</td></tr>
+              <tr><td>Grain Model</td><td>Standard uses the calibrated clump field. Film lays the stock's crystals at fixed places on the emulsion and averages the light through each pixel's patch of film.</td></tr>
+              <tr><td>Grain Size</td><td>Film grain model only. Magnifies the film's crystals and clouds, with their fluctuation scaled down so the 48 µm aperture still reads the sheet's granularity: coarser, softer grain above 1, finer below.</td></tr>
+              <tr><td>Colour Grain</td><td>Film grain model only. 100% keeps the three layers' grain independent, as the emulsion lays it; 0% gives them one shared grain. The grain's total strength is kept.</td></tr>
+              <tr><td>Red Layer</td><td>Film grain model only. Multiplier on the red-sensitive layer's grain, 1 at the sheet's granularity.</td></tr>
+              <tr><td>Green Layer</td><td>Film grain model only. Multiplier on the green-sensitive layer's grain, 1 at the sheet's granularity.</td></tr>
+              <tr><td>Blue Layer</td><td>Film grain model only. Multiplier on the blue-sensitive layer's grain, 1 at the sheet's granularity.</td></tr>
+              <tr><td>Scan Softness</td><td>Film grain model only. The side of film each pixel averages, in pixels: 1 is a scan as sharp as its pitch, wider softens the grain, narrower sharpens it.</td></tr>
+              <tr><td>Grain Seed</td><td>Same seed and same frame give the same grain. Grain also advances with the timeline, so a still frame is still, and a moving one is not.</td></tr>
+              <tr><td>Halation Model</td><td>Legacy or layered optical transport. Layered uses an inferred stock construction where included, otherwise an illustrative stack.</td></tr>
+              <tr><td>Halation</td><td>Multiplier on the fraction of light the base returns. On the legacy model it scales the light going down rather than the finished halo, so raising it widens the halo as well as brightening it — the way a thinner antihalation layer would. With Estimated Halation Shape on, the film's geometry is pinned and this scales the amount alone. 1 is the stock's authored look — the sheet's look scale times the measured film, whose calibrated returns sit at the patent-floor absorber densities and are all but invisible on their own. The measured film survives at 1 over the look scale (0.025 on a rem-jet stock). Typing past the slider reaches 100.</td></tr>
+              <tr><td>Estimated Halation Shape</td><td>Renders halation through the stock's provisional annular profile — the reflex ring at the base's critical angle — where no independently calibrated profile exists. Off is the legacy Gaussian model and the render every existing project made; the annular road costs roughly half again as much frame time.</td></tr>
+              <tr><td>Halo Colour</td><td>How much the halo keeps the source's own colour instead of the film's layered red. The returning light re-enters the emulsion from below, so a colour film's ring is red whatever the light was; raising this lifts the dimmer records to the strongest record's return, and the ring brightens toward the light's colour. 0 is the film.</td></tr>
+              <tr><td>Return Spectrum</td><td>Gain over the stock's halation return spectrum. 0 preserves the stock; positive values strengthen this band. Does not create return in an absent band.</td></tr>
+              <tr><td>DIR Couplers</td><td>Multiplier on inter-image inhibition, the mechanism behind the stock's colour separation and its Mackie lines. 0 disables it.</td></tr>
+              <tr><td>Separation</td><td>Interlayer inhibitor reach. 1 preserves the stock; 0 seals the layers off.</td></tr>
+              <tr><td>Edge Contrast</td><td>Within-layer inhibition. 1 preserves the stock's retained self-inhibition.</td></tr>
+              <tr><td>Fringe Amount</td><td>Broad inter-layer transport fraction, 0-1. 0 keeps the stock's own transport.</td></tr>
+              <tr><td>Fringe Radius (µm)</td><td>Broad transport Gaussian sigma on the film, 20-300 micrometers. Read only while Fringe Amount is above zero; 0 keeps the stock's own radius.</td></tr>
+              <tr><td>Red–Green Reach</td><td>Additional multiplier on Separation for the red–green interlayer.</td></tr>
+              <tr><td>Green–Blue Reach</td><td>Additional multiplier on Separation for the green–blue interlayer.</td></tr>
+              <tr><td>Output Medium</td><td>Choose where the finished image lives. Match Film uses RA-4 paper for a still negative, the stock's native release print for a motion negative, and the direct positive for reversal film. Digital Reference is the HDR path; paper, projection, Lab Scan, Telecine and Negative are SDR. Cineon Log is a flat scan of the negative for grading, delivered as Cineon code values rather than a picture. Slide film also supports Ilfochrome/Cibachrome positive paper. Negative and Cineon Log are available only for negative film.</td></tr>
+              <tr><td>Viewing Illuminant</td><td>Choose the light used to judge a physical print. Medium Reference means D50 for photo paper or calibrated 5400 K xenon for a projected release print. Only the viewing light changes; the developed print is not re-timed. Digital Reference, Lab Scan, Telecine, Cineon Log and Negative ignore this control.</td></tr>
+              <tr><td>Enlarger</td><td>The lamp house a reflection print is enlarged under. Diffuser is the sheets' own diffuse read and changes nothing; Condenser prints a silver negative harder through the Callier effect. Read only where the medium is an enlarged reflection print.</td></tr>
+              <tr><td>Screen Conversion</td><td>Reference Exposure holds calibrated exposure; Graded Print softens highlights; Auto Levels meters frame highlights. A positive is normalised to SDR instead: its base or its brightest content to white. Digital Reference only.</td></tr>
+              <tr><td>Paper Grade</td><td>Variable-contrast paper grade 0–5 for Graded Print and Auto Levels on Digital Reference: grade 2 is the calibrated curve, softer grades lower contrast in the highlights and shadows, harder grades raise it. Mid-grey and film-base black hold. Negatives only.</td></tr>
+              <tr><td>Scan Exposure</td><td>Exposure of the Digital Reference conversion in stops on top of the chosen style, or of a Lab Scan at mid-grey; positive lightens. A negative's print exposure, a slide's scanner gain, a lab scanner's density key.</td></tr>
+              <tr><td>Cyan / Red</td><td>Digital Reference and Lab Scan colour negatives: positive adds cyan, negative adds red. Manual correction after Auto Levels; relative units, not scanner steps.</td></tr>
+              <tr><td>Channel Contrast Match</td><td>Digital correction of channel-contrast mismatch, not physical printer timing. Off preserves the measured record slopes; raise for a more neutral crossover.</td></tr>
+              <tr><td>Magenta / Green</td><td>Digital Reference and Lab Scan colour negatives: positive adds magenta, negative adds green. Manual correction after Auto Levels; relative units, not scanner steps.</td></tr>
+              <tr><td>Yellow / Blue</td><td>Digital Reference and Lab Scan colour negatives: positive adds yellow, negative adds blue. Manual correction after Auto Levels; relative units, not scanner steps.</td></tr>
+              <tr><td>Dodging</td><td>Lab Scan negatives: the scanner's regional dodging, 0 off, 1 its own, 2 double.</td></tr>
+              <tr><td>Scanner Look</td><td>Lab Scan negatives: 0 is the neutral scan, 1 the minilab scanner's finish.</td></tr>
+              <tr><td>Red Light</td><td>Cinema print film only: the release printer's red light in printer points, 25 at the stock's aim. Each point is 0.025 log exposure; more red light adds cyan.</td></tr>
+              <tr><td>Green Light</td><td>Cinema print film only: the release printer's green light in printer points, 25 at the stock's aim. Each point is 0.025 log exposure; more green light adds magenta.</td></tr>
+              <tr><td>Printer Preflash</td><td>Pre-exposure of the print paper in relative log exposure units, softening highlights without lifting maximum density.</td></tr>
+              <tr><td>Blue Light</td><td>Cinema print film only: the release printer's blue light in printer points, 25 at the stock's aim. Each point is 0.025 log exposure; more blue light adds yellow.</td></tr>
+              <tr><td>Highlight Detail</td><td>Print the highlights darker, keeping their detail and colour: 0 off, 1 full. Not applied to the viewed negative or Cineon Log.</td></tr>
+              <tr><td>Shadow Detail</td><td>Print the shadows lighter, keeping their detail and colour: 0 off, 1 full. Not applied to the viewed negative or Cineon Log.</td></tr>
+              <tr><td>Negative Viewing</td><td>How the developed negative is read when Output Medium is Negative. Light Box sets the lamp so the clear film base sits just under white and keeps its orange. Scanner divides by the film base, so the base reads white. Other output media ignore this control.</td></tr>
+              <tr><td>Stage</td><td>Which span of the pipeline this node performs. Full is the whole thing and is what every other setting here describes. Negative Only stops at the developed negative and writes its per-layer densities — data, not a picture — and Print Only takes exactly that back and finishes it on the selected medium, so the two in series reproduce Full. Texture Only lays the film's spatial character over the frame it is handed and leaves its colour alone. A Negative Only node must feed a Print Only node directly, with the same stock and lab settings and nothing in between: the densities are not colour and anything that grades, resamples or transforms them is not editing a picture.</td></tr>
+              <tr><td>Texture Stages</td><td>Whether Texture Only carries this stage. Ignored by every other stage, where the strength controls below select what runs.</td></tr>
+              <tr><td>Render Mode</td><td>Default preserves the launch-time renderer setting. Realtime and Reference override it for this node, for both preview and delivery.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="lightroom-classic" tabindex="-1">
+        <h2>Lightroom Classic</h2>
+        <p>On the Mac, the Lightroom Classic plugin puts Fotufilm’s controls and picture in a panel inside Lightroom, as the Resolve plugin puts them in Resolve’s inspector. In Fotufilm Desktop, choose <strong>Plugins → Install Lightroom Classic Plug-in…</strong>, then restart Lightroom Classic. Select photos and choose a command under <strong>Library → Plug-in Extras</strong> or <strong>File → Plug-in Extras</strong>:</p>
+        <ul>
+          <li><strong>Simulate Film…</strong> works on each photo’s own file. A camera RAW is developed from the light it recorded, so highlights above white reach the film. Lightroom’s adjustments and crop are not applied.</li>
+          <li><strong>Simulate Film with Lightroom Adjustments…</strong> works on a full-size 16-bit copy of each photo with its Lightroom adjustments and crop. Use it to carry an edit made in Lightroom onto the film.</li>
+          <li><strong>Convert Negative…</strong> reads each scan’s own file as a scanned negative.</li>
+          <li><strong>Apply Saved Look…</strong> batch-applies a saved <code>.fotufilmlook</code> file (exported from Fotufilm Desktop under <strong>Presets → Export Look…</strong>) across every selected photo using either the original files, Lightroom-adjusted 16-bit ProPhoto copies, or scanned negatives, and adds each resulting 16-bit TIFF to the catalogue stacked on its original.</li>
+        </ul>
+        <p>The Fotufilm panel opens on the first selected photo, with its picture on the left and the controls in <strong>Film</strong>, <strong>Light</strong> and <strong>Print</strong> tabs: the film and its format, grain, halation and emulsion controls, exposure, white balance, colour and grade, and the output medium with its print controls. They are the editor’s own controls under the same names, and the picture follows each change a moment later. A control the chosen film or medium does not offer is greyed. A scanned negative also offers <strong>Scanned Under</strong> and <strong>Balance</strong>. <strong>Reset</strong> returns to the film’s starting settings.</p>
+        <p><strong>Apply</strong> writes each selected photo with the panel’s settings as a full-size 16-bit TIFF beside its original, named after it with <code>-Fotufilm</code>, with the original’s capture details. Lightroom Classic adds each TIFF to the catalogue, stacked on its original, with the original’s rating, flag, colour label, title, caption, copyright and keywords. <strong>Cancel</strong> before Apply closes the panel and writes nothing; closing during Apply cancels remaining photos while importing any that already finished. For original files, the settings are kept with the photo so the panel opens on them next time (temporary Lightroom-adjusted copies are cleaned up after Apply and do not keep per-file state). Fotufilm Desktop does the developing out of sight while the panel is open; its window does not appear.</p>
+        <p>The plug-in also provides a <strong>Fotufilm</strong> post-process action in Lightroom Classic’s <strong>Export…</strong> dialog (savable in Lightroom Export Presets). Choose a <code>.fotufilmlook</code> file, a preset if the file holds several, and whether to develop <strong>Lightroom Adjustments</strong> (rendered upstream as an uncompressed 16-bit ProPhoto RGB TIFF, carrying Lightroom’s develop edits, crop, resize, and metadata exclusions—note that any Lightroom watermark is baked into that upstream TIFF before film simulation, and Lightroom’s <em>Export with Previous</em> may bypass upstream format overrides in some versions, so open the Export dialog when you need guaranteed 16-bit ProPhoto handoff), the <strong>Original File</strong> (RAW / scene light, supporting Long Edge or square Width &amp; Height pixel downscaling without enlarging, blocking unsupported resize modes, skipping Lightroom watermarks, and preserving full EXIF under All Metadata or stripping EXIF under narrower policies), or a <strong>Scanned Negative</strong>. Fotufilm writes Display P3 JPEG, 16-bit TIFF, or PNG files directly into Lightroom’s export destination; output sharpening, custom color spaces, TIFF compression, and file-size limits are not re-applied after Fotufilm.</p>
+        <p>Crop, selective edits, lens filters and the tone curve are in the editor. <strong>Edit in Fotufilm Desktop</strong> and <strong>Edit Negative in Fotufilm Desktop</strong> open the selected photos there instead: Fotufilm opens them in a smaller window if it had no photo open, <strong>Export…</strong> in its toolbar starts on <strong>Export To: Lightroom Classic</strong>, and each exported photo joins the catalogue in the same way. Lightroom Classic shows <strong>Waiting for Fotufilm</strong> until each photo is exported or closed.</p>
+        <p>Fotufilm never replaces an existing file during Library round-trip or batch operations. Videos are skipped in Library commands and left untouched during Export. Photos whose destination folder is offline or unmounted are skipped; to process virtual copies separately, use <strong>Lightroom Adjustments</strong>. See the <a href="../lightroom/README.md">Lightroom Classic guide</a>.</p>
+      </section>
+
+      <section id="library-api" tabindex="-1">
+        <h2>Swift library rendering</h2>
+        <p>Embed <code>FotufilmCore</code> and <code>FotufilmMetal</code> via Swift Package Manager (see <a href="rendering-integration.md">rendering-integration.md</a>):</p>
+        <ul>
+          <li><strong>Checked rendering &amp; memory budgets:</strong> Prefer throwing methods—<code>FotufilmEngine.processChecked</code>, <code>developNegativeChecked</code>, and <code>printPositiveChecked</code>—plus <code>FilmEngineInvocation(validating:options:width:height:)</code> so invalid buffers or unsupported push/pull steps surface as typed errors rather than fatal traps. Combined Legacy CPU rendering tiles automatically within a default 192 MiB intermediate budget (configurable via <code>cpuMemoryBudget:</code>).</li>
+          <li><strong>Alpha &amp; byte helpers:</strong> <code>processSRGB8</code> and <code>processDisplayP38</code> accept 3-channel RGB or premultiplied RGBA buffers and preserve coverage; floating-point planar APIs expect three finite unassociated planes of <code>width &times; height</code> samples.</li>
+          <li><strong>Metal budget &amp; kernel caching:</strong> Check <code>HalideMetalFilmRenderer.minimumPeakBytes</code> and <code>canRender</code> before dispatching large GPU frames. On macOS, SwiftPM clients automatically cache compiled Halide kernels by binary and toolchain hash without storing user images or edits.</li>
+          <li><strong>Pack reloading:</strong> Call <code>FilmStockPack.reload()</code> to atomically invalidate cached pack generations across concurrent callers.</li>
+        </ul>
+      </section>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="footer-inner">
+    <div>
+      <strong>Fotufilm Engine</strong> · Apache-2.0 code · CC BY-SA 4.0 film profiles
+    </div>
+    <nav aria-label="Footer">
+      <a href="how-to-use.html">How to use</a>
+      <a href="documentation.html">Documentation</a>
+      <a href="support.html">Build &amp; web support</a>
+      <a href="https://fotufilm.com/how-to-use.html">Visual guide with screenshots</a>
+      <a href="https://fotufilm.com/demo/">Browser demo</a>
+      <a href="https://github.com/DhaliwalX/fotufilm-engine/releases">Releases</a>
+    </nav>
+  </div>
+</footer>
+<script>
+(function () {
+  var details = document.querySelector('.toc-details');
+  if (details && window.matchMedia('(max-width: 900px)').matches) {
+    details.open = false;
+  }
+  var links = Array.prototype.slice.call(document.querySelectorAll('.doc-nav nav a[href^="#"]'));
+  if (!links.length) return;
+  if (typeof CSS !== 'undefined' && CSS.supports && CSS.supports('scroll-target-group: auto')) {
+    var syncAriaCurrent = function () {
+      var currentLink = document.querySelector('.doc-nav nav a:target-current');
+      links.forEach(function (link) {
+        link.setAttribute('aria-current', link === currentLink ? 'true' : 'false');
+      });
+    };
+    syncAriaCurrent();
+    document.addEventListener('scrollend', syncAriaCurrent);
+    return;
+  }
+  if (!('IntersectionObserver' in window)) return;
+  var map = new Map();
+  links.forEach(function (link) {
+    var sec = document.getElementById(link.getAttribute('href').slice(1));
+    if (sec) map.set(sec, link);
+  });
+  var observer = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (entry.isIntersecting) {
+        var active = map.get(entry.target);
+        links.forEach(function (l) {
+          var on = l === active;
+          l.classList.toggle('target-current', on);
+          l.setAttribute('aria-current', on ? 'true' : 'false');
+        });
+      }
+    });
+  }, { rootMargin: '-96px 0px -68% 0px', threshold: 0 });
+  map.forEach(function (_, sec) { observer.observe(sec); });
+})();
+</script>
+
+</body>
+</html>

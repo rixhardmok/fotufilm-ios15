@@ -1,0 +1,875 @@
+import XCTest
+import CFotufilmHost
+@testable import FotufilmHost
+import FotufilmCore
+import FotufilmEditModel
+import FotufilmImaging
+#if canImport(CoreImage) && canImport(ImageIO)
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
+#endif
+
+final class HostNegativeScanTests: XCTestCase {
+    private let border = SIMD3<Float>(0.8, 0.45, 0.2)
+
+    /// A 135 frame as linear Rec. 2020 RGBA: clear rebate above and below, a dense holder at the
+    /// left, and a picture whose density rises left to right, with a light spot in the middle.
+    private func strip(width: Int, height: Int) -> [Float] {
+        var rgba = [Float](repeating: 1, count: width * height * 4)
+        for y in 0..<height { for x in 0..<width {
+            let u = Double(x) / Double(width), v = Double(y) / Double(height)
+            var density: [Float] = [0.02, 0.02, 0.02]
+            if u < 0.04 {
+                density = [4, 4, 4]
+            } else if u > 0.97 {
+                // An open holder: more light than any film passes.
+                density = [-1, -1, -1]
+            } else if u > 0.1, u < 0.9, v > 0.15, v < 0.85 {
+                let scene = Float((u - 0.1) / 0.8)
+                density = (0..<3).map { 0.2 + scene * (1.2 + 0.1 * Float($0)) }
+                if abs(u - 0.5) < 0.05, abs(v - 0.5) < 0.05 { density = [0.4, 0.9, 1.3] }
+            }
+            for c in 0..<3 { rgba[(y * width + x) * 4 + c] = border[c] * pow(10, -density[c]) }
+        } }
+        return rgba
+    }
+
+    private func service(lights: URL? = nil) throws -> (HostService, OpaquePointer) {
+        var error: UnsafeMutablePointer<CChar>?
+        guard let engine = fotufilm_engine_create(&error) else {
+            defer { fotufilm_free(error) }
+            throw XCTSkip(error.map { String(cString: $0) } ?? "no engine")
+        }
+        let service = Unmanaged<HostEngine>.fromOpaque(UnsafeRawPointer(engine))
+            .takeUnretainedValue().service
+        service.negativeScans = HostNegativeScans(lights: HostNegativeLightFrames(
+            directory: lights ?? FileManager.default.temporaryDirectory
+                .appendingPathComponent("fotufilm-lights-\(UUID().uuidString)")))
+        return (service, engine)
+    }
+
+    private func call(_ service: HostService, _ method: String, _ params: [String: Any],
+                      payload: [UInt8]? = nil) throws -> (json: [String: Any], payload: [UInt8]) {
+        let data = try JSONSerialization.data(withJSONObject: params)
+        let answer = try payload.map { bytes in
+            try bytes.withUnsafeBytes { try service.call(method, params: data, payload: $0) }
+        } ?? service.call(method, params: data, payload: nil)
+        return (try JSONSerialization.jsonObject(with: answer.json) as? [String: Any] ?? [:],
+                answer.payload)
+    }
+
+    /// Opens a strip held in memory as a negative document.
+    private func open(_ service: HostService, width: Int, height: Int) -> Int {
+        let image = HostImage(rgba: strip(width: width, height: height), width: width,
+                              height: height, contentHeadroom: 1)
+        let handle = service.register(image)
+        let lights = service.negativeScans.lights
+        service.negativeScans.add(HostNegativeScan(scan: image) { lights.frame($0)?.measured },
+                                  handle: handle)
+        return handle
+    }
+
+    /// A render request for a negative document read as `stock`, with the print's own controls.
+    private func request(_ handle: Int, stock: String? = "gold200", maxEdge: Int? = nil,
+                         negative: [String: Any] = [:], medium: String? = nil,
+                         controls: [String: Any] = [:]) -> [String: Any] {
+        var settings: [String: Any] = ["controls": controls]
+        if let medium { settings["medium"] = medium }
+        return ["handle": handle, "maxEdge": maxEdge ?? NSNull(),
+                "edit": ["stock": stock.map { $0 as Any } ?? NSNull(), "params": [:], "negative": negative],
+                "profileRequest": settings]
+    }
+
+    /// The editor's develop of a request: display-linear Display P3 RGBA.
+    private func develop(_ service: HostService, _ body: [String: Any]) throws
+        -> (rgba: [Float], width: Int, height: Int) {
+        let prepared = try service.prepare(JSONSerialization.data(withJSONObject: body))
+        let scene = try service.framedScene(prepared)
+        let (width, height) = prepared.sizes.output
+        var rgba = [Float](repeating: 0, count: width * height * 4)
+        try rgba.withUnsafeMutableBytes { buffer in
+            try service.engine.develop(scene, width: width, height: height, contentHeadroom: 1,
+                                       edit: prepared.edit,
+                                       into: .init(maxEdge: 0, format: .rgba32FloatLinearP3,
+                                                   pixels: buffer.baseAddress!,
+                                                   rowBytes: width * 16, capacity: buffer.count))
+        }
+        return (rgba, width, height)
+    }
+
+    // MARK: - A negative document
+
+    #if canImport(CoreImage)
+    /// A light frame measured without Core Image evens a scan out as the apps' measurement does.
+    func testPortableLightMeasurementMatchesCoreImage() throws {
+        let width = 320, height = 200
+        var rgba = [Float](repeating: 1, count: width * height * 4)
+        for y in 0..<height { for x in 0..<width {
+            let dx = Float(x) / Float(width) - 0.5, dy = Float(y) / Float(height) - 0.5
+            for c in 0..<3 {
+                rgba[(y * width + x) * 4 + c] = (1 - 0.9 * (dx * dx + dy * dy)) * (0.6 + 0.1 * Float(c))
+            }
+        } }
+        let photo = CIImage(bitmapData: rgba.withUnsafeBufferPointer { Data(buffer: $0) },
+                            bytesPerRow: width * 16, size: CGSize(width: width, height: height),
+                            format: .RGBAf, colorSpace: NegativeScanImport.linearSpace)
+        let apps = try NegativeLightFrame(photo: photo)
+        let ours = try NegativeLightFrame(linearSRGB: rgba, width: width, height: height)
+        XCTAssertEqual([ours.width, ours.height], [apps.width, apps.height])
+        for (u, v) in [(0.5, 0.5), (0.1, 0.1), (0.9, 0.3), (0.3, 0.95)] as [(Float, Float)] {
+            let a = apps.gain(x: u, y: v), b = ours.gain(x: u, y: v)
+            for c in 0..<3 { XCTAssertEqual(a[c], b[c], accuracy: 0.03, "at \(u), \(v)") }
+        }
+    }
+    #endif
+
+    /// A negative develops through the editor's own print: the scan read as the edit's film
+    /// against its film base, then whatever the Print panel sets.
+    func testNegativeDocumentPrintsThroughTheEditorsPrint() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let handle = open(service, width: 300, height: 200)
+
+        // The rebate in the picture's top rows, picked as the Film panel picks it.
+        let sampled = try JSONSerialization.jsonObject(with: service.call(
+            "negativeSampleFilmBase",
+            params: JSONSerialization.data(withJSONObject: [
+                "render": request(handle, maxEdge: 150), "point": [0.5, 0.05]]),
+            payload: nil).json) as? [Double]
+        let measured = try XCTUnwrap(sampled)
+        for c in 0..<3 {
+            XCTAssertEqual(Float(measured[c]), border[c] * pow(10, -0.02), accuracy: 1e-3)
+        }
+
+        // A rectangle drawn across the rebate and into the picture gives the clearest film in
+        // it, the rebate's, where its middle is picture.
+        func clearest(_ area: [Double]) throws -> [Double]? {
+            try JSONSerialization.jsonObject(with: service.call(
+                "negativeSampleFilmBase",
+                params: JSONSerialization.data(withJSONObject: [
+                    "render": request(handle, maxEdge: 150), "area": area]),
+                payload: nil).json) as? [Double]
+        }
+        let drawn = try XCTUnwrap(try clearest([0.2, 0.02, 0.8, 0.5]))
+        for c in 0..<3 {
+            XCTAssertEqual(Float(drawn[c]), border[c] * pow(10, -0.02), accuracy: 1e-3)
+        }
+        // Inside the picture it is the thinnest of the picture, which is no clear film.
+        let pictured = try XCTUnwrap(try clearest([0.5, 0.3, 0.8, 0.7]))
+        XCTAssertLessThan(Float(pictured[1]), border.y * 0.5)
+        // A rectangle with no size, or one past the frame, points nowhere; and a neutral is
+        // picked at a point, never over an area.
+        for bad in [[0.5, 0.2, 0.5, 0.6], [0.2, 0.6, 0.8, 0.3], [0.2, 0.1, 1.4, 0.3], [0.2, 0.1, 0.8]] {
+            XCTAssertThrowsError(try clearest(bad), "\(bad)") { error in
+                XCTAssertEqual((error as? HostEngine.Failure)?.description,
+                               HostService.pointAtFilmBase.description)
+            }
+        }
+        XCTAssertThrowsError(try service.call(
+            "negativeSampleNeutral",
+            params: JSONSerialization.data(withJSONObject: [
+                "render": request(handle, maxEdge: 150), "area": [0.2, 0.02, 0.8, 0.5]]),
+            payload: nil))
+
+        // Something in the picture picked as neutral reads the same way: the scan's own samples
+        // there, which the edit keeps beside the clear film.
+        let picked = try XCTUnwrap(JSONSerialization.jsonObject(with: service.call(
+            "negativeSampleNeutral",
+            params: JSONSerialization.data(withJSONObject: [
+                "render": request(handle, maxEdge: 150), "point": [0.5, 0.5]]),
+            payload: nil).json) as? [Double])
+        for (c, density) in [Float(0.4), 0.9, 1.3].enumerated() {
+            XCTAssertEqual(Float(picked[c]), border[c] * pow(10, -density), accuracy: 1e-3)
+        }
+        XCTAssertThrowsError(try service.call(
+            "negativeSampleNeutral",
+            params: JSONSerialization.data(withJSONObject: [
+                "render": request(handle, maxEdge: 150), "point": [1.5, 0.5]]),
+            payload: nil)) { error in
+            XCTAssertEqual((error as? HostEngine.Failure)?.description,
+                           HostService.pointAtNeutral.description)
+        }
+
+        // Read as Gold 200 on Digital Reference: the denser negative prints brighter, and the open
+        // holder, outside the film's densities, prints black.
+        let reading = ["border": measured]
+        let film = try develop(service, request(handle, maxEdge: 150, negative: reading))
+        XCTAssertEqual([film.width, film.height], [150, 100])
+        func green(_ print: (rgba: [Float], width: Int, height: Int), _ x: Int, _ y: Int) -> Float {
+            print.rgba[(y * print.width + x) * 4 + 1]
+        }
+        XCTAssertGreaterThan(green(film, 120, 50), green(film, 30, 50))
+        XCTAssertEqual(green(film, 149, 50), 0)
+        // The dense holder at the left passes no light, and prints as white as the picture's
+        // densest end or whiter.
+        XCTAssertGreaterThanOrEqual(green(film, 2, 50), green(film, 130, 50))
+
+        // Until clear film is picked the base is estimated from the thinnest film of the scan
+        // (here the open holder, which a pick then corrects).
+        let estimated = try develop(service, request(handle, maxEdge: 150))
+        XCTAssertNotEqual(green(estimated, 60, 50), green(film, 60, 50), accuracy: 1e-3)
+
+        // The Print panel's own controls act on it: screen exposure, and an RA-4 paper.
+        let brighter = try develop(service, request(handle, maxEdge: 150, negative: reading,
+                                                    controls: ["screenExposure": 1]))
+        XCTAssertGreaterThan(green(brighter, 60, 50), green(film, 60, 50))
+        let paper = try develop(service, request(handle, maxEdge: 150, negative: reading,
+                                                 medium: PrintPaper.crystalArchive.rawValue))
+        XCTAssertNotEqual(green(paper, 60, 50), green(film, 60, 50), accuracy: 1e-3)
+
+        // The editor's crop frames it like any photograph.
+        var cropped = request(handle, maxEdge: 150, negative: reading)
+        cropped["edit"] = (cropped["edit"] as! [String: Any]).merging([
+            "crop": [[0.1, 0.15], [0.9, 0.15], [0.9, 0.85], [0.1, 0.85]],
+        ]) { $1 }
+        let framed = try develop(service, cropped)
+        XCTAssertEqual(framed.width, 150)
+        XCTAssertLessThan(framed.height, 100)
+
+        // A slide has no negative to read; no film at all asks for one.
+        let slide = try XCTUnwrap(FilmStock.presetIDs.first { FilmStock.presets[$0]!.isReversal })
+        XCTAssertThrowsError(try develop(service, request(handle, stock: slide)))
+        _ = try call(service, "release", ["handle": handle])
+        XCTAssertNil(service.negativeScans.scan(handle))
+    }
+
+    /// With no film chosen (Normal) a negative develops as a plain positive, like any photograph
+    /// without film: no print, and the photograph's own controls act on it.
+    func testANegativeWithoutAFilmDevelopsAsAPlainPositive() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let handle = open(service, width: 300, height: 200)
+        let reading: [String: Any] = ["border": border.indices.map { Double(border[$0]) }]
+        let plain = try develop(service, request(handle, stock: nil, maxEdge: 150, negative: reading))
+        XCTAssertEqual([plain.width, plain.height], [150, 100])
+        func green(_ print: (rgba: [Float], width: Int, height: Int), _ x: Int, _ y: Int) -> Float {
+            print.rgba[(y * print.width + x) * 4 + 1]
+        }
+        // The denser negative is the brighter scene, and clear film is near black.
+        XCTAssertGreaterThan(green(plain, 120, 50), green(plain, 30, 50))
+        XCTAssertLessThan(green(plain, 75, 5), green(plain, 30, 50))
+        // It is no print: the film's own reading of the same scan differs.
+        let film = try develop(service, request(handle, maxEdge: 150, negative: reading))
+        XCTAssertNotEqual(green(plain, 60, 50), green(film, 60, 50), accuracy: 1e-3)
+        // Exposure brightens it, as it does a photograph.
+        var exposed = request(handle, stock: nil, maxEdge: 150, negative: reading)
+        exposed["edit"] = (exposed["edit"] as! [String: Any]).merging(["params": ["ev": 1]]) { $1 }
+        XCTAssertGreaterThan(green(try develop(service, exposed), 60, 50), green(plain, 60, 50))
+    }
+
+    /// A frame measures its own densest end for its roll, and develops on the roll's colour: a
+    /// roll of the frame's own colour is no change, another colour is, read as a film or not.
+    func testAFrameMeasuresForItsRollAndDevelopsOnTheRollsColour() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let handle = open(service, width: 300, height: 200)
+        let reading: [String: Any] = ["border": border.indices.map { Double(border[$0]) }]
+        let prepared = try service.prepare(JSONSerialization.data(
+            withJSONObject: request(handle, maxEdge: 150, negative: reading)))
+        let measure = try XCTUnwrap(prepared.negativeMeasure)
+        let dense = try XCTUnwrap(measure["denseEnd"] as? [Double])
+        XCTAssertEqual(dense.count, 3)
+        XCTAssertGreaterThan(dense[1], 0.05)
+        XCTAssertEqual((measure["border"] as? [Double])?.map(Float.init), [border.x, border.y, border.z])
+
+        func green(_ print: (rgba: [Float], width: Int, height: Int)) -> Float {
+            print.rgba[(50 * print.width + 60) * 4 + 1]
+        }
+        func red(_ print: (rgba: [Float], width: Int, height: Int)) -> Float {
+            print.rgba[(50 * print.width + 60) * 4]
+        }
+        func rolled(_ colour: [Double]) -> [String: Any] {
+            reading.merging(["roll": ["colour": colour, "frames": 12]]) { $1 }
+        }
+        let own = [dense[0] / dense[1], dense[2] / dense[1]]
+        let warmer = [own[0] * 0.8, own[1]]
+        for stock in ["gold200", nil] as [String?] {
+            let alone = try develop(service, request(handle, stock: stock, maxEdge: 150, negative: reading))
+            let same = try develop(service, request(handle, stock: stock, maxEdge: 150, negative: rolled(own)))
+            let other = try develop(service, request(handle, stock: stock, maxEdge: 150,
+                                                     negative: rolled(warmer)))
+            XCTAssertEqual(red(same), red(alone), accuracy: 1e-4, stock ?? "Normal")
+            XCTAssertNotEqual(red(other), red(alone), accuracy: 1e-3, stock ?? "Normal")
+            // The roll's colour leaves green, which times the frame, where it was.
+            XCTAssertEqual(green(other), green(alone), accuracy: 2e-2, stock ?? "Normal")
+        }
+        // The measurement stays the frame's own whatever roll it is balanced on.
+        let onRoll = try service.prepare(JSONSerialization.data(
+            withJSONObject: request(handle, maxEdge: 150, negative: rolled(warmer))))
+        XCTAssertEqual(onRoll.negativeMeasure?["denseEnd"] as? [Double], dense)
+    }
+
+    /// A frame on a roll that measured its clear film's colour is read against its own clear
+    /// film in that colour, and still says its own for the roll to be measured again.
+    func testAFrameOnItsRollIsReadAgainstTheRollsColourOfClearFilm() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let handle = open(service, width: 300, height: 200)
+        func prepared(_ negative: [String: Any]) throws -> HostService.Prepared {
+            try service.prepare(JSONSerialization.data(withJSONObject: request(
+                handle, maxEdge: 150, negative: negative)))
+        }
+        let alone = try XCTUnwrap(try prepared(["reading": 2]).negativeMeasure)
+        let own = try XCTUnwrap(alone["clear"] as? [Double])
+        XCTAssertEqual(alone["border"] as? [Double], own)
+        // A roll whose clear film is a little redder than this frame read its own.
+        let colour = [own[0] / own[1] * 1.1, own[2] / own[1]]
+        let roll: [String: Any] = ["colour": [1, 1], "frames": 8, "clear": colour]
+        let rolled = try XCTUnwrap(try prepared(["reading": 2, "roll": roll]).negativeMeasure)
+        XCTAssertEqual(rolled["clear"] as? [Double], own)
+        let border = try XCTUnwrap(rolled["border"] as? [Double])
+        XCTAssertEqual(border[1], own[1], accuracy: 1e-6)
+        XCTAssertEqual(border[0], own[0] * 1.1, accuracy: 1e-5)
+        XCTAssertEqual(border[2], own[2], accuracy: 1e-6)
+        // A scan merged from an exposure under each LED keeps its own, and gives its roll none.
+        let merged = try XCTUnwrap(try prepared(
+            ["reading": 2, "roll": roll, "scanLight": "rgb"]).negativeMeasure)
+        XCTAssertEqual(merged["border"] as? [Double], own)
+        XCTAssertTrue(merged["clear"] is NSNull)
+        // Clear film sampled on the frame is the frame's, whatever its roll.
+        let sampled = try XCTUnwrap(try prepared(
+            ["reading": 2, "roll": roll, "border": own]).negativeMeasure)
+        XCTAssertEqual(sampled["border"] as? [Double], own)
+    }
+
+    /// A picture area picked on the scan is what the frame measures, whatever it is cropped
+    /// to; without one the frame measures the middle of its crop.
+    func testAPickedPictureAreaIsWhatTheFrameMeasures() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let handle = open(service, width: 300, height: 200)
+        let border = self.border
+        let sampled: [String: Any] = ["reading": 2, "border": border.indices.map { Double(border[$0]) }]
+        func measure(_ negative: [String: Any], crop: [[Double]]? = nil) throws -> [String: Any] {
+            var body = request(handle, maxEdge: 150, negative: sampled.merging(negative) { $1 })
+            if let crop {
+                var edit = try XCTUnwrap(body["edit"] as? [String: Any])
+                edit["crop"] = crop
+                body["edit"] = edit
+            }
+            return try XCTUnwrap(try service.prepare(JSONSerialization.data(withJSONObject: body))
+                .negativeMeasure)
+        }
+        // The strip's picture, its density rising left to right: the left half of it is thin.
+        let left: [[Double]] = [[0.12, 0.2], [0.5, 0.2], [0.5, 0.8], [0.12, 0.8]]
+        let whole = try measure([:])
+        let picked = try measure(["area": left])
+        let tone = { (measure: [String: Any]) in try XCTUnwrap(measure["midtone"] as? [Double])[1] }
+        XCTAssertLessThan(try tone(picked), try tone(whole) - 0.05)
+        // The crop moves what prints, not what the area measures.
+        let right: [[Double]] = [[0.5, 0.2], [0.88, 0.2], [0.88, 0.8], [0.5, 0.8]]
+        let cropped = try measure(["area": left], crop: right)
+        XCTAssertEqual(try tone(cropped), try tone(picked), accuracy: 1e-6)
+        XCTAssertGreaterThan(try tone(try measure([:], crop: right)), try tone(whole))
+        // Corners that make no area leave the frame measuring its crop.
+        let folded: [[Double]] = [left[0], left[2], left[1], left[3]]
+        XCTAssertEqual(try tone(try measure(["area": folded])), try tone(whole), accuracy: 1e-6)
+    }
+
+    /// An edit made with the current reading is read through the scan's light and camera and
+    /// balanced as it says, from what its frame measures; one made before keeps its reading.
+    func testAnEditMadeWithTheCurrentReadingIsReadAsItSays() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let handle = open(service, width: 300, height: 200)
+        let border = self.border
+        let sampled: [String: Any] = ["border": border.indices.map { Double(border[$0]) }]
+        func prepared(_ negative: [String: Any], stock: String? = "gold200") throws -> HostService.Prepared {
+            try service.prepare(JSONSerialization.data(withJSONObject: request(
+                handle, stock: stock, maxEdge: 150, negative: sampled.merging(negative) { $1 })))
+        }
+        let first = try prepared([:])
+        let measure = try XCTUnwrap(first.negativeMeasure)
+        let vector = { (measure: [String: Any], key: String) throws -> SIMD3<Float> in
+            let values = try XCTUnwrap(measure[key] as? [Double]).map(Float.init)
+            XCTAssertEqual(values.count, 3)
+            return SIMD3(values[0], values[1], values[2])
+        }
+        // The frame's mid-tones are measured with its densest end, and lie under it.
+        let midtone = try vector(measure, "midtone")
+        XCTAssertLessThan(midtone.y, try vector(measure, "denseEnd").y)
+        // The rises across the frame's tonal steps are measured with it, or said to be none.
+        let slopes: SIMD2<Float>?
+        if let pair = measure["slopes"] as? [Double] {
+            XCTAssertEqual(pair.count, 2)
+            XCTAssertTrue(pair.allSatisfy { $0 > 0 })
+            slopes = SIMD2(Float(pair[0]), Float(pair[1]))
+        } else {
+            XCTAssertTrue(measure["slopes"] is NSNull)
+            slopes = nil
+        }
+
+        // Its average is measured with them. The first reading has no roll's clear film to
+        // take, and says none of its own for one.
+        let average = try vector(measure, "average")
+        XCTAssertLessThan(average.y, try vector(measure, "denseEnd").y)
+        XCTAssertTrue(measure["clear"] is NSNull)
+
+        let stock = try NegativeScanPrint.film("gold200")
+        let roll: [String: Any] = ["colour": [0.9, 1.1], "frames": 12, "level": 1.1, "slopes": [0.9, 1.1]]
+        let neutral = [0.2, 0.05, 0.012]
+        let edits: [[String: Any]] = [
+            [:], ["crosstalk": 0.5, "roll": ["colour": [0.9, 1.1], "frames": 12]],
+            ["reading": 2], ["reading": 2, "scanLight": "screen", "camera": "scanner"],
+            ["reading": 2, "balance": "none"], ["reading": 2, "balance": "roll", "roll": roll],
+            ["reading": 2, "roll": roll], ["reading": 2, "neutral": neutral, "crosstalk": 0.4],
+        ]
+        var calibrations: [ApproximateNegativeScan] = []
+        for edit in edits {
+            let negative = try JSONDecoder().decode(
+                WebNativeEdit.Negative.self, from: JSONSerialization.data(withJSONObject: edit))
+            let read = try prepared(edit)
+            // The first reading keeps its own densest end; each reading says the one it took.
+            let denseEnd = try vector(try XCTUnwrap(read.negativeMeasure), "denseEnd")
+            let expected = try NegativeScanPrint.Reading(
+                stock: stock, border: border,
+                balance: negative.balance(stock: stock, border: border, denseEnd: denseEnd,
+                                          average: average, midtone: midtone))
+            let calibration = try XCTUnwrap(read.edit.negativeReading?.calibration, "\(edit)")
+            XCTAssertEqual(calibration, expected.calibration, "\(edit)")
+            XCTAssertEqual(read.edit.negativeReading?.highlightStops, expected.highlightStops, "\(edit)")
+            // The frame's mid-tones and tonal steps measure the same whichever way it is read.
+            XCTAssertEqual(read.negativeMeasure?["midtone"] as? [Double],
+                           measure["midtone"] as? [Double], "\(edit)")
+            XCTAssertEqual(read.negativeMeasure?["slopes"] as? [Double],
+                           measure["slopes"] as? [Double], "\(edit)")
+            XCTAssertFalse(calibrations.contains(calibration), "\(edit)")
+            calibrations.append(calibration)
+        }
+
+        // Without a film, each way of reading the frame makes its own positive.
+        func red(_ print: (rgba: [Float], width: Int, height: Int)) -> Float {
+            print.rgba[(50 * print.width + 60) * 4]
+        }
+        var reds: [Float] = []
+        for edit in [[:], ["reading": 2], ["reading": 2, "balance": "none"],
+                     ["reading": 2, "balance": "roll", "roll": roll],
+                     ["reading": 2, "neutral": neutral]] as [[String: Any]] {
+            let print = try develop(service, request(handle, stock: nil, maxEdge: 150,
+                                                     negative: sampled.merging(edit) { $1 }))
+            XCTAssertTrue(print.rgba.allSatisfy(\.isFinite), "\(edit)")
+            XCTAssertGreaterThan(red(print), 0, "\(edit)")
+            for other in reds { XCTAssertNotEqual(red(print), other, accuracy: 1e-4, "\(edit)") }
+            reds.append(red(print))
+        }
+    }
+
+    /// The print stage on the CPU and on the GPU make the same print of a scan.
+    func testCPUAndGPUPrintsAgree() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        guard service.engine.developer.kind != "cpu", FotufilmEngine.isHalideBackendAvailable else {
+            throw XCTSkip("needs both developers")
+        }
+        let width = 120, height = 80
+        let scan = strip(width: width, height: height)
+        let stock = try NegativeScanPrint.film("gold200")
+        let dense = ApproximateNegativeScan.denseEnd(
+            border: border, preview: HostNegativeScan.planes(scan, width: width, height: height))
+        var readings: [(String, NegativeScanPrint.Reading)] = try [Float(0), 1].map { crosstalk in
+            ("crosstalk \(crosstalk)", try NegativeScanPrint.Reading(
+                stock: stock, border: border,
+                balance: ApproximateNegativeScan.balance(
+                    stock: stock, denseEnd: dense,
+                    correction: .init(strength: crosstalk, light: .white))))
+        }
+        // The current reading: fitted on the scan's light and camera, its roll's contrast
+        // measured so its neutral is balanced by an exposure, the scan's stray light taken off.
+        let balanced = ApproximateNegativeScan.balance(
+            stock: stock, setup: NegativeScanSetup(light: .white), separation: 1, mode: .frame,
+            tones: .init(denseEnd: dense),
+            roll: .init(colour: [1, 1], frames: 8, level: 1, slopes: [0.55, 1.1]))
+        XCTAssertNotEqual(balanced.exposure, .zero)
+        readings.append(("balance and flare", try NegativeScanPrint.Reading(
+            stock: stock, border: border, balance: balanced, flare: border * 0.002)))
+        for (name, reading) in readings {
+        var edit = FotufilmEngine.Options()
+        edit.paper = .crystalArchive
+        let options = reading.printing(edit, stock: stock)
+        func print(_ developer: HostDeveloper) throws -> [Float] {
+            var out = [Float](repeating: 0, count: width * height * 4)
+            try developer.printScan(
+                width: width, height: height, stock: stock, options: options,
+                calibration: reading.calibration, shouldContinue: { true },
+                readScan: { rows, into in
+                    for (local, y) in rows.enumerated() {
+                        for i in 0..<(width * 4) { into[local * width * 4 + i] = scan[y * width * 4 + i] }
+                    }
+                },
+                writeRows: { rows, from in
+                    for (local, y) in rows.enumerated() {
+                        for i in 0..<(width * 4) { out[y * width * 4 + i] = from[local * width * 4 + i] }
+                    }
+                })
+            return out
+        }
+        let gpu = try print(service.engine.developer), cpu = try print(HalideCPUDeveloper())
+        var worst: Float = 0
+        for i in gpu.indices where i % 4 != 3 {
+            worst = max(worst, abs(gpu[i] - cpu[i]))
+        }
+        XCTAssertLessThan(worst, 0.01, name)
+        }
+    }
+
+    /// The Film panel's crosstalk correction separates the colours of a frame read as a film or
+    /// without one, and is kept with the reading.
+    func testCrosstalkCorrectionSeparatesTheColours() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let handle = open(service, width: 300, height: 200)
+        let reading: [String: Any] = ["border": border.indices.map { Double(border[$0]) }]
+        // A faintly coloured mid-tone of the frame: how far apart its channels print, relative to
+        // the brightest.
+        func spread(_ print: (rgba: [Float], width: Int, height: Int)) -> Float {
+            let i = (50 * print.width + 60) * 4
+            let rgb = print.rgba[i..<(i + 3)]
+            return (rgb.max()! - rgb.min()!) / rgb.max()!
+        }
+        for stock in ["gold200", nil] as [String?] {
+            let muted = try develop(service, request(handle, stock: stock, maxEdge: 150, negative: reading))
+            let separated = try develop(service, request(
+                handle, stock: stock, maxEdge: 150,
+                negative: reading.merging(["crosstalk": 1]) { $1 }))
+            XCTAssertGreaterThan(spread(separated), spread(muted) * 1.1, stock ?? "Normal")
+        }
+        XCTAssertThrowsError(try develop(service, request(
+            handle, maxEdge: 150, negative: reading.merging(["crosstalk": 2]) { $1 })))
+    }
+
+    /// Prints the strip through `developer` with `edit`'s light controls on the print.
+    private func printStrip(_ developer: HostDeveloper, width: Int = 120, height: Int = 80,
+                            edit: FotufilmEngine.Options,
+                            finish: PrintFinish? = nil) throws -> [Float] {
+        let scan = strip(width: width, height: height)
+        let stock = try NegativeScanPrint.film("gold200")
+        let reading = try NegativeScanPrint.Reading(
+            stock: stock, border: border,
+            balance: ApproximateNegativeScan.balance(
+                stock: stock, border: border,
+                preview: HostNegativeScan.planes(scan, width: width, height: height)))
+        var options = reading.printing(edit, stock: stock)
+        if let finish { options.printFinish = finish }
+        var out = [Float](repeating: 0, count: width * height * 4)
+        try developer.printScan(
+            width: width, height: height, stock: stock, options: options,
+            calibration: reading.calibration, shouldContinue: { true },
+            readScan: { rows, into in
+                for (local, y) in rows.enumerated() {
+                    for i in 0..<(width * 4) { into[local * width * 4 + i] = scan[y * width * 4 + i] }
+                }
+            },
+            writeRows: { rows, from in
+                for (local, y) in rows.enumerated() {
+                    for i in 0..<(width * 4) { out[y * width * 4 + i] = from[local * width * 4 + i] }
+                }
+            })
+        return out
+    }
+
+    /// The print's finish is `PrintFinish.apply` on the print it finishes, on every developer.
+    func testLightControlsFinishThePrintAsPrintFinishDoes() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        var developers: [HostDeveloper] = [HalideCPUDeveloper()]
+        if service.engine.developer.kind != "cpu" { developers.append(service.engine.developer) }
+        var edit = FotufilmEngine.Options()
+        edit.paper = .crystalArchive
+        let finish = PrintFinish(gains: SIMD3(1.2, 1, 0.8), highlights: -0.7, shadows: 0.6,
+                                 saturation: 1.3, vibrance: 0.4)
+        for developer in developers {
+            let plain = try printStrip(developer, edit: edit)
+            let finished = try printStrip(developer, edit: edit, finish: finish)
+            var worst: Float = 0
+            // Where a GPU's delivery clipped the print out of gamut, it finished the unclipped value.
+            for i in stride(from: 0, to: plain.count, by: 4)
+            where (0..<3).allSatisfy({ plain[i + $0] > 0 }) {
+                let expected = finish.apply(SIMD3(plain[i], plain[i + 1], plain[i + 2]))
+                for c in 0..<3 {
+                    worst = max(worst, abs(finished[i + c] - expected[c]) / max(expected[c], 0.01))
+                }
+            }
+            XCTAssertLessThan(worst, 0.01, developer.name)
+        }
+    }
+
+    /// Exposure moves an enlarged print about a stop at mid-grey, through the enlarger; warmth
+    /// warms it, on paper through filtration and on a screen after the print alike.
+    func testExposureAndWarmthReachThePrint() throws {
+        let developer = HalideCPUDeveloper()
+        func luminance(_ rgba: [Float], _ i: Int) -> Float {
+            (SIMD3(rgba[i], rgba[i + 1], rgba[i + 2]) * PrintFinish.luminance).sum()
+        }
+        var paper = FotufilmEngine.Options()
+        paper.paper = .crystalArchive
+        let plain = try printStrip(developer, edit: paper)
+        // The strip's picture row at mid-grey.
+        let width = 120, row = 40
+        let pixels = (12..<108).map { (row * width + $0) * 4 }
+        let mid = try XCTUnwrap(pixels.min { abs(luminance(plain, $0) - 0.18) < abs(luminance(plain, $1) - 0.18) })
+        var brighter = paper
+        brighter.exposureEV = 1
+        let stops = log2(luminance(try printStrip(developer, edit: brighter), mid) / luminance(plain, mid))
+        XCTAssertEqual(stops, 1, accuracy: 0.35)
+        for medium in [PrintPaper.crystalArchive, .screen] {
+            var edit = FotufilmEngine.Options()
+            edit.paper = medium
+            let neutral = try printStrip(developer, edit: edit)
+            edit.whiteBalance.kelvin = 4500
+            let warm = try printStrip(developer, edit: edit)
+            XCTAssertGreaterThan(warm[mid] / warm[mid + 2], neutral[mid] / neutral[mid + 2] * 1.1,
+                                 medium.rawValue)
+        }
+    }
+
+    /// Light frames are kept, listed and forgotten; an edit that names one evens out the scan.
+    func testLightFramesAreKeptAndEvenTheScan() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-lights-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (service, engine) = try service(lights: directory)
+        defer { fotufilm_engine_destroy(engine) }
+        let width = 96, height = 64
+        func lamp(_ x: Int, _ y: Int) -> Float {
+            let dx = Float(x) / Float(width) - 0.5, dy = Float(y) / Float(height) - 0.5
+            return 1 - 1.2 * (dx * dx + dy * dy)
+        }
+        let light = try NegativeLightFrame(linearSRGB: (0..<(width * height * 4)).map { i in
+            i % 4 == 3 ? 1 : lamp((i / 4) % width, (i / 4) / width)
+        }, width: width, height: height)
+        let kept = try service.negativeScans.lights.add(light)
+        let listed = try JSONSerialization.jsonObject(with: service.call(
+            "negativeLightFrames", params: Data("{}".utf8), payload: nil).json) as? [[String: String]]
+        XCTAssertEqual(listed?.map { $0["id"] }, [kept.id])
+
+        // Film of one density on the uneven lamp reads even once the lamp is divided out.
+        var rgba = [Float](repeating: 1, count: width * height * 4)
+        for y in 0..<height { for x in 0..<width { for c in 0..<3 {
+            rgba[(y * width + x) * 4 + c] = 0.3 * lamp(x, y)
+        } } }
+        let lights = service.negativeScans.lights
+        let scan = HostNegativeScan(scan: HostImage(rgba: rgba, width: width, height: height,
+                                                    contentHeadroom: 1)) {
+            lights.frame($0)?.measured
+        }
+        XCTAssertTrue(try scan.image(light: nil) === scan.scan)
+        let even = try scan.image(light: kept.id).scene(width: width, height: height)
+        XCTAssertTrue(try scan.image(light: kept.id) === scan.image(light: kept.id))
+        let centre = even[(32 * width + 48) * 4], corner = even[(4 * width + 4) * 4]
+        XCTAssertEqual(corner / centre, 1, accuracy: 0.05)
+        XCTAssertLessThan(rgba[(4 * width + 4) * 4] / rgba[(32 * width + 48) * 4], 0.8)
+
+        _ = try service.call("negativeRemoveLightFrame",
+                             params: JSONSerialization.data(withJSONObject: ["id": kept.id]),
+                             payload: nil)
+        XCTAssertTrue(service.negativeScans.lights.all().isEmpty)
+        XCTAssertTrue(try scan.image(light: kept.id) === scan.scan)
+    }
+
+    #if canImport(ImageIO)
+    /// A scan opened from a file as a negative: a document like any photograph's, described with
+    /// the films its base looks like and the kept light frames, its linear profile honoured.
+    func testOpeningANegativeFileOpensADocument() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let width = 120, height = 80
+        let rgba = strip(width: width, height: height)
+        var samples = [UInt16](repeating: 65535, count: width * height * 4)
+        for i in 0..<(width * height) {
+            let srgb = AutomaticNegativeScan.rec2020ToSRGB(SIMD3(rgba[i * 4], rgba[i * 4 + 1],
+                                                                 rgba[i * 4 + 2]))
+            for c in 0..<3 { samples[i * 4 + c] = UInt16(min(max(srgb[c], 0), 1) * 65535) }
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("negative-\(UUID().uuidString).tiff")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = samples.withUnsafeBytes { Data($0) }
+        let image = try XCTUnwrap(CGImage(
+            width: width, height: height, bitsPerComponent: 16, bitsPerPixel: 64,
+            bytesPerRow: width * 8, space: CGColorSpace(name: CGColorSpace.linearSRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue
+                | CGBitmapInfo.byteOrder16Little.rawValue),
+            provider: CGDataProvider(data: data as CFData)!, decode: nil,
+            shouldInterpolate: false, intent: .defaultIntent))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(
+            url as CFURL, UTType.tiff.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+
+        let opened = try call(service, "importPath", ["path": url.path, "negative": true])
+        let handle = try XCTUnwrap(opened.json["handle"] as? Int)
+        XCTAssertEqual(opened.json["naturalWidth"] as? Int, width)
+        XCTAssertFalse(opened.payload.isEmpty)
+        let negative = try XCTUnwrap(opened.json["negative"] as? [String: Any])
+        XCTAssertNotNil(negative["suggestions"] as? [Any])
+        XCTAssertNotNil(negative["lightFrames"] as? [Any])
+        // A new document's edit is made with the current reading, and a file that names no
+        // camera is read as the generic one.
+        XCTAssertEqual(negative["reading"] as? Int, WebNativeEdit.Negative.currentReading)
+        XCTAssertEqual((negative["camera"] as? [String: Any])?["id"] as? String, "generic")
+        XCTAssertNil((negative["camera"] as? [String: Any])?["name"])
+        let scan = try XCTUnwrap(service.negativeScans.scan(handle))
+        XCTAssertEqual(scan.source, NegativeScanCapture())
+
+        // The clear film reads back as it was written, through the file's linear profile.
+        let sampled = try JSONSerialization.jsonObject(with: service.call(
+            "negativeSampleFilmBase",
+            params: JSONSerialization.data(withJSONObject: [
+                "render": request(handle), "point": [0.5, 0.05]]),
+            payload: nil).json) as? [Double]
+        for c in 0..<3 {
+            XCTAssertEqual(Float(try XCTUnwrap(sampled)[c]), border[c] * pow(10, -0.02),
+                           accuracy: 0.01)
+        }
+        // The same file opened as a photograph is no negative.
+        let photo = try call(service, "importPath", ["path": url.path])
+        XCTAssertNil(photo.json["negative"])
+        XCTAssertNil(service.negativeScans.scan(photo.json["handle"]))
+    }
+
+    /// Writes `samples`, interleaved 16-bit RGB, as an uncompressed TIFF with no profile.
+    private func writeUntaggedTIFF(_ samples: [UInt16], width: Int, height: Int, to url: URL) throws {
+        var bytes: [UInt8] = Array("II".utf8) + [42, 0, 8, 0, 0, 0]
+        func short(_ v: Int) -> [UInt8] { [UInt8(v & 255), UInt8(v >> 8)] }
+        func long(_ v: Int) -> [UInt8] { short(v & 0xffff) + short(v >> 16) }
+        let entries: [(tag: Int, type: Int, count: Int, value: Int)] = [
+            (256, 3, 1, width), (257, 3, 1, height), (258, 3, 3, 0), (259, 3, 1, 1), (262, 3, 1, 2),
+            (273, 4, 1, 0), (277, 3, 1, 3), (278, 3, 1, height), (279, 4, 1, width * height * 6),
+            (284, 3, 1, 1),
+        ]
+        let ifdEnd = 8 + 2 + entries.count * 12 + 4, depths = ifdEnd, pixels = depths + 6
+        bytes += short(entries.count)
+        for entry in entries {
+            let value = entry.tag == 258 ? depths : entry.tag == 273 ? pixels : entry.value
+            bytes += short(entry.tag) + short(entry.type) + long(entry.count)
+                + (entry.type == 3 && entry.count == 1 ? short(value) + [0, 0] : long(value))
+        }
+        bytes += long(0) + short(16) + short(16) + short(16)
+        for v in samples { bytes += short(Int(v)) }
+        try Data(bytes).write(to: url)
+    }
+
+    /// Import Trichromatic Scan: three exposures, chosen by the host's panel, merge into a scan
+    /// beside the red one that opens as a negative; exposures that make no frame are refused.
+    func testTrichromaticExposuresMergeIntoANegative() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("trichromatic-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let width = 400, height = 300
+        // Detail at every scale that never repeats: smoothly interpolated lattice noise.
+        func film(_ x: Double, _ y: Double) -> Double {
+            func lattice(_ i: Int, _ j: Int, _ octave: Int) -> Double {
+                var h = UInt64(bitPattern: Int64(i &* 73_856_093 ^ j &* 19_349_663 ^ octave &* 83_492_791))
+                h = (h ^ (h >> 33)) &* 0xff51afd7ed558ccd
+                h = (h ^ (h >> 33)) &* 0xc4ceb9fe1a85ec53
+                return Double(h >> 11) / Double(1 << 53) - 0.5
+            }
+            var value = 0.0, cell = 32.0, amplitude = 1.0
+            for octave in 0..<5 {
+                let fx = x / cell, fy = y / cell
+                let i = Int(fx.rounded(.down)), j = Int(fy.rounded(.down))
+                let tx = fx - Double(i), ty = fy - Double(j)
+                let sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty)
+                let top = lattice(i, j, octave) * (1 - sx) + lattice(i + 1, j, octave) * sx
+                let bottom = lattice(i, j + 1, octave) * (1 - sx) + lattice(i + 1, j + 1, octave) * sx
+                value += amplitude * (top * (1 - sy) + bottom * sy)
+                cell /= 2
+                amplitude *= 0.7
+            }
+            return pow(10, -0.5 - 0.8 * value)
+        }
+        // Red, green and blue light, each exposure a few pixels from the last, named in order.
+        let lights: [SIMD3<Double>] = [SIMD3(0.8, 0.03, 0), SIMD3(0.02, 0.7, 0.06), SIMD3(0.05, 0.03, 0.6)]
+        let shifts: [(Double, Double)] = [(0, 0), (6.5, -3.25), (-4.75, 5.5)]
+        var paths: [String] = []
+        for (index, (light, shift)) in zip(lights, shifts).enumerated() {
+            var samples = [UInt16](repeating: 0, count: width * height * 3)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let t = film(Double(x) + shift.0, Double(y) + shift.1)
+                    for c in 0..<3 {
+                        samples[(y * width + x) * 3 + c] = UInt16(min(light[c] * t, 1) * 65535)
+                    }
+                }
+            }
+            let url = directory.appendingPathComponent("frame-\(index + 1).tif")
+            try writeUntaggedTIFF(samples, width: width, height: height, to: url)
+            paths.append(url.path)
+        }
+
+        let merged = try call(service, "mergeTrichromatic", ["paths": Array(paths.reversed())]).json
+        let scans = try XCTUnwrap(merged["scans"] as? [[String: Any]])
+        XCTAssertEqual(scans.count, 1)
+        XCTAssertEqual(scans.first?["name"] as? String, "frame-1-rgb.tif")
+        XCTAssertEqual(scans.first?["sources"] as? [String], ["frame-1.tif", "frame-2.tif", "frame-3.tif"])
+        XCTAssertEqual((merged["failures"] as? [Any])?.count, 0)
+        let path = try XCTUnwrap(scans.first?["path"] as? String)
+        let opened = try call(service, "importPath", ["path": path, "negative": true])
+        XCTAssertEqual(opened.json["naturalWidth"] as? Int, width)
+        XCTAssertNotNil(opened.json["negative"])
+
+        XCTAssertThrowsError(try call(service, "mergeTrichromatic", ["paths": Array(paths.prefix(2))])) {
+            XCTAssertTrue(String(describing: $0).contains("do not group into frames"))
+        }
+    }
+
+    /// A document names the camera its scan is read as taken with: a measured one where the
+    /// decoder says the matrix it used, the generic one otherwise.
+    func testADocumentSaysWhatItsScanIsReadAsTakenWith() {
+        let matrix: [Float] = [1.18, -0.09, -0.09, -0.04, 1.52, -0.48, 0.01, -0.25, 1.24]
+        let measured = HostService.readCamera(NegativeScanCapture(
+            camera: CameraIdentity(make: "SONY", model: "ILCE-7CM2"), kelvin: 5100, matrix: matrix))
+        XCTAssertEqual(measured["id"] as? String, "sony-ilce-7cm2")
+        XCTAssertEqual(measured["name"] as? String, "SONY ILCE-7CM2")
+        // A measured camera whose decoder's matrix is not known, one nobody measured, and a
+        // decoder that says nothing are all read as the generic camera.
+        for source in [NegativeScanCapture(camera: CameraIdentity(make: "SONY", model: "ILCE-7CM2")),
+                       NegativeScanCapture(camera: CameraIdentity(make: "Unmeasured", model: "Camera"),
+                                          matrix: matrix), nil] {
+            let read = HostService.readCamera(source)
+            XCTAssertEqual(read["id"] as? String, "generic")
+            XCTAssertNil(read["name"])
+        }
+    }
+
+    /// A scan with no colour profile is the scanner's raw output: its samples are linear light,
+    /// though ImageIO would read them as sRGB.
+    func testAnUntaggedScanIsReadAsLinearSamples() throws {
+        let width = 4, height = 2, sample: [Float] = [0.16, 0.2, 0.08]
+        // A minimal uncompressed 16-bit RGB TIFF, with no profile.
+        var bytes: [UInt8] = Array("II".utf8) + [42, 0, 8, 0, 0, 0]
+        func short(_ v: Int) -> [UInt8] { [UInt8(v & 255), UInt8(v >> 8)] }
+        func long(_ v: Int) -> [UInt8] { short(v & 0xffff) + short(v >> 16) }
+        let entries: [(tag: Int, type: Int, count: Int, value: Int)] = [
+            (256, 3, 1, width), (257, 3, 1, height), (258, 3, 3, 0), (259, 3, 1, 1), (262, 3, 1, 2),
+            (273, 4, 1, 0), (277, 3, 1, 3), (278, 3, 1, height), (279, 4, 1, width * height * 6),
+            (284, 3, 1, 1),
+        ]
+        let ifdEnd = 8 + 2 + entries.count * 12 + 4, depths = ifdEnd, pixels = depths + 6
+        bytes += short(entries.count)
+        for entry in entries {
+            let value = entry.tag == 258 ? depths : entry.tag == 273 ? pixels : entry.value
+            bytes += short(entry.tag) + short(entry.type) + long(entry.count)
+                + (entry.type == 3 && entry.count == 1 ? short(value) + [0, 0] : long(value))
+        }
+        bytes += long(0) + short(16) + short(16) + short(16)
+        for _ in 0..<(width * height) { for v in sample { bytes += short(Int(v * 65535)) } }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("untagged-\(UUID().uuidString).tiff")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(bytes).write(to: url)
+        XCTAssertFalse(NegativeScanImport.statesEncoding(Data(bytes)))
+
+        let scan = try CoreImageScanDecoder().decodeScan(url)
+        // A file that names no camera says nothing of one.
+        XCTAssertEqual(scan.scanSource, NegativeScanCapture())
+        let rgba = scan.scene(width: width, height: height)
+        let expected = ColorScience.linearSRGBToRec2020(SIMD3(sample[0], sample[1], sample[2]))
+        for c in 0..<3 { XCTAssertEqual(rgba[c], expected[c], accuracy: 0.002) }
+    }
+    #endif
+}
