@@ -9,10 +9,11 @@ import UniformTypeIdentifiers
 /// 单张胶片成片结果，用于取景器左下角缩略图及全屏看图页展示。
 struct DevelopedShot {
     let previewImage: UIImage
+    let jpegData: Data
     let stockName: String
     let exposureEV: Float
-    let savedToLibrary: Bool
-    let saveErrorMessage: String?
+    var savedToLibrary: Bool
+    var saveErrorMessage: String?
     let elapsedSeconds: Double
 }
 
@@ -21,6 +22,7 @@ enum DarkroomStatus {
     case ready
     case developing(pendingCount: Int)
     case saved(stockName: String, seconds: Double)
+    case developedReady(stockName: String, seconds: Double)
     case failed(message: String)
 }
 
@@ -38,7 +40,7 @@ final class FilmCameraProcessor {
 
     private init() {}
 
-    /// 将刚刚拍摄的 JPEG 原始照片放入暗房后台队列冲洗并自动保存到系统相册。
+    /// 将刚刚拍摄的 JPEG 原始照片放入暗房后台队列冲洗，并按需自动保存到系统相册。
     /// 若队列已积压达到上限（3 张），立即返回 `false` 以保护 2GB 设备内存安全。
     @discardableResult
     func enqueueCapture(
@@ -46,6 +48,7 @@ final class FilmCameraProcessor {
         stockDefinition: FilmStockDefinition,
         exposureEV: Float,
         maxLongEdge: Int,
+        autoSaveToLibrary: Bool,
         onStatus: @escaping (DarkroomStatus) -> Void,
         onFinished: @escaping (DevelopedShot) -> Void
     ) -> Bool {
@@ -66,7 +69,7 @@ final class FilmCameraProcessor {
             guard let self else { return }
             let start = ProcessInfo.processInfo.systemUptime
 
-            let result: Result<(DevelopedShot, Data), Error> = autoreleasepool {
+            let result: Result<DevelopedShot, Error> = autoreleasepool {
                 do {
                     let developed = try self.processSynchronously(
                         jpegData: jpegData,
@@ -75,16 +78,21 @@ final class FilmCameraProcessor {
                         maxLongEdge: maxLongEdge
                     )
                     let elapsed = ProcessInfo.processInfo.systemUptime - start
-                    let (saved, saveError) = self.saveJPEGToPhotoLibrary(developed.jpegData)
+                    var saved = false
+                    var saveError: String? = nil
+                    if autoSaveToLibrary {
+                        (saved, saveError) = self.saveJPEGToPhotoLibrary(developed.jpegData)
+                    }
                     let shot = DevelopedShot(
                         previewImage: developed.previewImage,
+                        jpegData: developed.jpegData,
                         stockName: stockDefinition.name,
                         exposureEV: exposureEV,
                         savedToLibrary: saved,
                         saveErrorMessage: saveError,
                         elapsedSeconds: elapsed
                     )
-                    return .success((shot, developed.jpegData))
+                    return .success(shot)
                 } catch {
                     return .failure(error)
                 }
@@ -97,14 +105,16 @@ final class FilmCameraProcessor {
 
             DispatchQueue.main.async {
                 switch result {
-                case let .success((shot, _)):
+                case let .success(shot):
                     onFinished(shot)
                     if remaining > 0 {
                         onStatus(.developing(pendingCount: remaining))
                     } else if let saveError = shot.saveErrorMessage {
                         onStatus(.failed(message: saveError))
-                    } else {
+                    } else if shot.savedToLibrary {
                         onStatus(.saved(stockName: shot.stockName, seconds: shot.elapsedSeconds))
+                    } else {
+                        onStatus(.developedReady(stockName: shot.stockName, seconds: shot.elapsedSeconds))
                     }
                 case let .failure(error):
                     if remaining > 0 {
@@ -116,6 +126,17 @@ final class FilmCameraProcessor {
             }
         }
         return true
+    }
+
+    /// 在预览页手动点击“保存到相册”时异步写入系统相册。
+    func saveToPhotoLibrary(_ jpegData: Data, completion: @escaping (Bool, String?) -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let (ok, err) = self.saveJPEGToPhotoLibrary(jpegData)
+            DispatchQueue.main.async {
+                completion(ok, err)
+            }
+        }
     }
 
     private func processSynchronously(

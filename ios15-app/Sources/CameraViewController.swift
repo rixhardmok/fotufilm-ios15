@@ -1,9 +1,10 @@
 import AVFoundation
+import CoreImage
 import FotufilmCore
 import UIKit
 
 /// 极简傻瓜胶片机主取景界面（专为 iPhone SE 1 代 320×568pt 屏幕优化）。
-final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegate {
+final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
     private enum FlashChoice: Int, CaseIterable {
         case auto
         case on
@@ -37,15 +38,19 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
     private let catalogue = FilmStockCatalogue.shared
     private let processor = FilmCameraProcessor.shared
     private let sessionQueue = DispatchQueue(label: "com.rixhardmok.fotufilmse.cameraSession")
+    private let videoDataQueue = DispatchQueue(label: "com.rixhardmok.fotufilmse.videoFrame")
 
     private let captureSession = AVCaptureSession()
     private let photoOutput = AVCapturePhotoOutput()
+    private let videoDataOutput = AVCaptureVideoDataOutput()
+    private let silentLock = NSLock()
+    private var wantsSilentFrame = false
+    private lazy var silentCIContext = CIContext()
     private var videoInput: AVCaptureDeviceInput?
     private var cameraPosition: AVCaptureDevice.Position = .back
     private var sessionConfigured = false
 
     private var currentStock: FilmStockEntry?
-    private var qualityMode: QualityMode = FilmStockCatalogue.shared.qualityMode
     private var flashChoice: FlashChoice = .auto
     private var exposureEV: Float = 0.0
     private var latestShot: DevelopedShot?
@@ -53,9 +58,9 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
     // MARK: - 界面控件
     private let topBar = UIView()
     private let flashButton = UIButton(type: .system)
-    private let qualityButton = UIButton(type: .system)
     private let statusBadge = UILabel()
     private let flipButton = UIButton(type: .system)
+    private let settingsButton = UIButton(type: .system)
 
     private let viewfinderContainer = UIView()
     private let previewView = CameraPreviewView()
@@ -122,10 +127,6 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         flashButton.addTarget(self, action: #selector(flashTapped), for: .touchUpInside)
         topBar.addSubview(flashButton)
 
-        configureCapsuleButton(qualityButton, title: qualityMode.pillTitle)
-        qualityButton.addTarget(self, action: #selector(qualityTapped), for: .touchUpInside)
-        topBar.addSubview(qualityButton)
-
         statusBadge.translatesAutoresizingMaskIntoConstraints = false
         statusBadge.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         statusBadge.textAlignment = .center
@@ -143,6 +144,14 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         flipButton.layer.cornerRadius = 14
         flipButton.addTarget(self, action: #selector(flipTapped), for: .touchUpInside)
         topBar.addSubview(flipButton)
+
+        settingsButton.translatesAutoresizingMaskIntoConstraints = false
+        settingsButton.setImage(UIImage(systemName: "gearshape"), for: .normal)
+        settingsButton.tintColor = .white
+        settingsButton.backgroundColor = UIColor(white: 0.14, alpha: 0.9)
+        settingsButton.layer.cornerRadius = 14
+        settingsButton.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
+        topBar.addSubview(settingsButton)
 
         // 4:3 取景框（左右留出 8pt 暗房画框边距，既美观又为 4 英寸 SE 1 代留足底部快门空间）
         viewfinderContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -295,19 +304,21 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
             flashButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             flashButton.heightAnchor.constraint(equalToConstant: 26),
 
-            qualityButton.leadingAnchor.constraint(equalTo: flashButton.trailingAnchor, constant: 6),
-            qualityButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            qualityButton.heightAnchor.constraint(equalToConstant: 26),
+            settingsButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+            settingsButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            settingsButton.widthAnchor.constraint(equalToConstant: 32),
+            settingsButton.heightAnchor.constraint(equalToConstant: 28),
 
-            flipButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+            flipButton.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -6),
             flipButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             flipButton.widthAnchor.constraint(equalToConstant: 32),
             flipButton.heightAnchor.constraint(equalToConstant: 28),
 
-            statusBadge.trailingAnchor.constraint(equalTo: flipButton.leadingAnchor, constant: -6),
+            statusBadge.centerXAnchor.constraint(equalTo: topBar.centerXAnchor),
             statusBadge.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             statusBadge.heightAnchor.constraint(equalToConstant: 24),
-            statusBadge.leadingAnchor.constraint(greaterThanOrEqualTo: qualityButton.trailingAnchor, constant: 6),
+            statusBadge.leadingAnchor.constraint(greaterThanOrEqualTo: flashButton.trailingAnchor, constant: 6),
+            statusBadge.trailingAnchor.constraint(lessThanOrEqualTo: flipButton.leadingAnchor, constant: -6),
 
             viewfinderContainer.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 6),
             viewfinderContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
@@ -404,7 +415,7 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
 
     private func refreshTopAndFilmUI() {
         flashButton.setTitle(flashChoice.title, for: .normal)
-        qualityButton.setTitle(qualityMode.pillTitle, for: .normal)
+        flashButton.alpha = catalogue.silentShutter ? 0.45 : 1.0
         if let currentStock {
             stockColorDot.backgroundColor = currentStock.badgeColor
             stockNameLabel.text = "\(currentStock.definition.name) ▾"
@@ -461,6 +472,25 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
                 self.photoOutput.isHighResolutionCaptureEnabled = true
             }
 
+            if !self.captureSession.outputs.contains(self.videoDataOutput) {
+                self.videoDataOutput.videoSettings = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ]
+                self.videoDataOutput.alwaysDiscardsLateVideoFrames = true
+                self.videoDataOutput.setSampleBufferDelegate(self, queue: self.videoDataQueue)
+                if self.captureSession.canAddOutput(self.videoDataOutput) {
+                    self.captureSession.addOutput(self.videoDataOutput)
+                }
+            }
+            if let connection = self.videoDataOutput.connection(with: .video) {
+                if connection.isVideoOrientationSupported {
+                    connection.videoOrientation = .portrait
+                }
+                if connection.isVideoMirroringSupported {
+                    connection.isVideoMirrored = (position == .front)
+                }
+            }
+
             self.captureSession.commitConfiguration()
             self.sessionConfigured = true
             if !self.captureSession.isRunning {
@@ -485,14 +515,44 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         impact.impactOccurred()
         animateShutterBlink()
 
-        let settings = AVCapturePhotoSettings()
-        settings.isHighResolutionPhotoEnabled = true
-        let desiredFlash = flashChoice.avFlashMode
-        if photoOutput.supportedFlashModes.contains(desiredFlash) {
-            settings.flashMode = desiredFlash
+        if catalogue.silentShutter {
+            silentLock.lock()
+            wantsSilentFrame = true
+            silentLock.unlock()
+        } else {
+            let settings = AVCapturePhotoSettings()
+            settings.isHighResolutionPhotoEnabled = true
+            let desiredFlash = flashChoice.avFlashMode
+            if photoOutput.supportedFlashModes.contains(desiredFlash) {
+                settings.flashMode = desiredFlash
+            }
+            photoOutput.capturePhoto(with: settings, delegate: self)
         }
-        photoOutput.capturePhoto(with: settings, delegate: self)
         _ = stock
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        silentLock.lock()
+        let shouldCapture = wantsSilentFrame
+        if shouldCapture { wantsSilentFrame = false }
+        silentLock.unlock()
+        guard shouldCapture,
+              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            return
+        }
+
+        autoreleasepool {
+            let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+            guard let cgImage = silentCIContext.createCGImage(ciImage, from: ciImage.extent),
+                  let jpegData = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.95) else {
+                return
+            }
+            enqueueDevelop(jpegData: jpegData)
+        }
     }
 
     func photoOutput(
@@ -506,18 +566,21 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
             }
             return
         }
-        guard let jpegData = photo.fileDataRepresentation(),
-              let stock = currentStock else {
-            return
-        }
+        guard let jpegData = photo.fileDataRepresentation() else { return }
+        enqueueDevelop(jpegData: jpegData)
+    }
 
+    private func enqueueDevelop(jpegData: Data) {
+        guard let stock = currentStock else { return }
         let ev = exposureEV
-        let longEdge = qualityMode.maxLongEdge
+        let longEdge = catalogue.qualityMode.maxLongEdge
+        let autoSave = catalogue.autoSaveToLibrary
         let enqueued = processor.enqueueCapture(
             jpegData: jpegData,
             stockDefinition: stock.definition,
             exposureEV: ev,
             maxLongEdge: longEdge,
+            autoSaveToLibrary: autoSave,
             onStatus: { [weak self] status in
                 self?.updateStatusBadge(status)
             },
@@ -558,6 +621,10 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
             statusBadge.text = " ✓已存 \(String(format: "%.1fs", seconds)) "
             statusBadge.textColor = UIColor(red: 0.34, green: 0.86, blue: 0.52, alpha: 1.0)
             statusBadge.backgroundColor = UIColor(red: 0.08, green: 0.22, blue: 0.12, alpha: 0.95)
+        case let .developedReady(_, seconds):
+            statusBadge.text = " ✓已冲 \(String(format: "%.1fs", seconds)) "
+            statusBadge.textColor = UIColor(red: 0.96, green: 0.72, blue: 0.22, alpha: 1.0)
+            statusBadge.backgroundColor = UIColor(red: 0.22, green: 0.18, blue: 0.06, alpha: 0.95)
         case let .failed(message):
             statusBadge.text = " ! 注意 "
             statusBadge.textColor = UIColor(red: 1.0, green: 0.45, blue: 0.42, alpha: 1.0)
@@ -574,10 +641,15 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         refreshTopAndFilmUI()
     }
 
-    @objc private func qualityTapped() {
-        qualityMode = qualityMode.toggled()
-        catalogue.qualityMode = qualityMode
-        refreshTopAndFilmUI()
+    @objc private func settingsTapped() {
+        let settingsVC = SettingsViewController { [weak self] in
+            self?.refreshTopAndFilmUI()
+        }
+        if let sheet = settingsVC.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        present(settingsVC, animated: true)
     }
 
     @objc private func flipTapped() {
@@ -665,7 +737,13 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
 
     @objc private func thumbnailTapped() {
         guard let latestShot else { return }
-        let previewVC = PhotoPreviewViewController(shot: latestShot)
+        let previewVC = PhotoPreviewViewController(shot: latestShot) { [weak self] updatedShot in
+            guard let self else { return }
+            self.latestShot = updatedShot
+            if updatedShot.savedToLibrary {
+                self.updateStatusBadge(.saved(stockName: updatedShot.stockName, seconds: updatedShot.elapsedSeconds))
+            }
+        }
         present(previewVC, animated: true)
     }
 

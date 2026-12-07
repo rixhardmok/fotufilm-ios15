@@ -1,14 +1,18 @@
 import UIKit
 
-/// 暗房全屏成片预览页：支持双指捏合缩放查看颗粒与光晕细节。
+/// 暗房全屏成片预览页：支持双指捏合缩放查看颗粒与光晕细节，未自动保存时可一键存入系统相册。
 final class PhotoPreviewViewController: UIViewController, UIScrollViewDelegate {
-    private let shot: DevelopedShot
+    private var shot: DevelopedShot
+    private let onSavedUpdate: ((DevelopedShot) -> Void)?
 
     private let scrollView = UIScrollView()
     private let imageView = UIImageView()
+    private let infoLabel = UILabel()
+    private let saveButton = UIButton(type: .system)
 
-    init(shot: DevelopedShot) {
+    init(shot: DevelopedShot, onSavedUpdate: ((DevelopedShot) -> Void)? = nil) {
         self.shot = shot
+        self.onSavedUpdate = onSavedUpdate
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
     }
@@ -22,6 +26,8 @@ final class PhotoPreviewViewController: UIViewController, UIScrollViewDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+
+        let accent = UIColor(red: 0.96, green: 0.72, blue: 0.22, alpha: 1.0)
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.delegate = self
@@ -47,23 +53,25 @@ final class PhotoPreviewViewController: UIViewController, UIScrollViewDelegate {
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         view.addSubview(closeButton)
 
+        saveButton.translatesAutoresizingMaskIntoConstraints = false
+        saveButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .bold)
+        saveButton.layer.cornerRadius = 15
+        saveButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 14, bottom: 6, right: 14)
+        saveButton.addTarget(self, action: #selector(saveTapped), for: .touchUpInside)
+        saveButton.backgroundColor = accent
+        view.addSubview(saveButton)
+
         let infoBar = UIView()
         infoBar.translatesAutoresizingMaskIntoConstraints = false
         infoBar.backgroundColor = UIColor(white: 0.08, alpha: 0.86)
         infoBar.layer.cornerRadius = 12
         view.addSubview(infoBar)
 
-        let infoLabel = UILabel()
         infoLabel.translatesAutoresizingMaskIntoConstraints = false
         infoLabel.numberOfLines = 2
         infoLabel.textAlignment = .center
         infoLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         infoLabel.textColor = UIColor(white: 0.92, alpha: 1.0)
-        let evText = shot.exposureEV == 0
-            ? "0.0 EV"
-            : String(format: "%+.1f EV", shot.exposureEV)
-        let saveText = shot.savedToLibrary ? "已存入系统相册" : (shot.saveErrorMessage ?? "未存相册")
-        infoLabel.text = "\(shot.stockName)  ·  \(evText)\n\(saveText)（用时 \(String(format: "%.1f", shot.elapsedSeconds)) 秒）"
         infoBar.addSubview(infoLabel)
 
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
@@ -83,6 +91,9 @@ final class PhotoPreviewViewController: UIViewController, UIScrollViewDelegate {
             imageView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
             imageView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
 
+            saveButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            saveButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
+
             closeButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
             closeButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
 
@@ -96,6 +107,51 @@ final class PhotoPreviewViewController: UIViewController, UIScrollViewDelegate {
             infoLabel.leadingAnchor.constraint(equalTo: infoBar.leadingAnchor, constant: 14),
             infoLabel.trailingAnchor.constraint(equalTo: infoBar.trailingAnchor, constant: -14)
         ])
+
+        refreshSaveState()
+    }
+
+    private func refreshSaveState() {
+        let evText = shot.exposureEV == 0
+            ? "0.0 EV"
+            : String(format: "%+.1f EV", shot.exposureEV)
+        let saveText = shot.savedToLibrary ? "已存入系统相册" : "仅暂存（未存相册）"
+        infoLabel.text = "\(shot.stockName)  ·  \(evText)\n\(saveText)（显影 \(String(format: "%.1f", shot.elapsedSeconds)) 秒）"
+
+        if shot.savedToLibrary {
+            saveButton.setTitle("✓ 已存相册", for: .normal)
+            saveButton.setTitleColor(UIColor(red: 0.34, green: 0.86, blue: 0.52, alpha: 1.0), for: .normal)
+            saveButton.backgroundColor = UIColor(red: 0.08, green: 0.22, blue: 0.12, alpha: 0.92)
+            saveButton.isEnabled = false
+        } else {
+            saveButton.setTitle("保存到相册", for: .normal)
+            saveButton.setTitleColor(.black, for: .normal)
+            saveButton.backgroundColor = UIColor(red: 0.96, green: 0.72, blue: 0.22, alpha: 1.0)
+            saveButton.isEnabled = true
+        }
+    }
+
+    @objc private func saveTapped() {
+        saveButton.isEnabled = false
+        saveButton.setTitle("保存中…", for: .normal)
+        FilmCameraProcessor.shared.saveToPhotoLibrary(shot.jpegData) { [weak self] success, errorMsg in
+            guard let self else { return }
+            if success {
+                self.shot.savedToLibrary = true
+                self.shot.saveErrorMessage = nil
+                self.refreshSaveState()
+                self.onSavedUpdate?(self.shot)
+            } else {
+                self.refreshSaveState()
+                let alert = UIAlertController(
+                    title: "保存失败",
+                    message: errorMsg ?? "请检查系统相册权限",
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(title: "知道了", style: .default))
+                self.present(alert, animated: true)
+            }
+        }
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {

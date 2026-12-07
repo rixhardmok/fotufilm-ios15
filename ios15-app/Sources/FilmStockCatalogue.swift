@@ -73,6 +73,8 @@ final class FilmStockCatalogue {
         static let selectedStockID = "fotufilmse.selectedStockID"
         static let favoriteIDs = "fotufilmse.favoriteIDs"
         static let qualityMode = "fotufilmse.qualityMode"
+        static let autoSaveToLibrary = "fotufilmse.autoSaveToLibrary"
+        static let silentShutter = "fotufilmse.silentShutter"
     }
 
     let entries: [FilmStockEntry]
@@ -136,6 +138,26 @@ final class FilmStockCatalogue {
         }
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: Keys.qualityMode)
+        }
+    }
+
+    /// 是否拍完后自动存入系统相册（默认关闭，预览满意后再手动点保存）。
+    var autoSaveToLibrary: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Keys.autoSaveToLibrary)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Keys.autoSaveToLibrary)
+        }
+    }
+
+    /// 是否开启静音抓拍模式（默认关闭）。
+    var silentShutter: Bool {
+        get {
+            UserDefaults.standard.bool(forKey: Keys.silentShutter)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Keys.silentShutter)
         }
     }
 
