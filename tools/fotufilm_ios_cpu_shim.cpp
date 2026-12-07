@@ -160,6 +160,9 @@ int32_t process_tile_output(
     const float *film_output_lut, const float *paper_output_lut,
     int32_t lut_dimension, int32_t feature_mask, uint32_t seed,
     const float *additional_record_exposure, bool compact_output) {
+    const int32_t unsupported_tile = FOTUFILM_FRAME_DENSITY_IN | FOTUFILM_FRAME_RECORD_EXPOSURE_IN
+        | FOTUFILM_FRAME_LIGHT_OUT | FOTUFILM_FRAME_TEXTURE | FOTUFILM_FRAME_ENCODE_OUT
+        | FOTUFILM_FRAME_OUTPUT_LINEAR | FOTUFILM_FRAME_OUTPUT_POWER | FOTUFILM_FRAME_OUTPUT_LOG;
     if (!input_r || !input_g || !input_b || !output_r || !output_g || !output_b ||
         !configuration || !exposure_lut || !film_output_lut ||
         !paper_output_lut || width <= 0 || height <= 0 ||
@@ -170,6 +173,7 @@ int32_t process_tile_output(
         interior_top < 0 || interior_height <= 0 || interior_height > height ||
         interior_top > height - interior_height ||
         lut_dimension != kLutDimension ||
+        (feature_mask & unsupported_tile) != 0 ||
         !valid_donor_count(configuration, feature_mask)) {
         return -1;
     }
@@ -193,6 +197,21 @@ int32_t process_tile_output(
     if ((feature_mask & FOTUFILM_FRAME_NO_FILM) != 0) {
         error = run_plain(input_r, input_g, input_b, result, width, height,
                           configuration, origin_x, origin_y, feature_mask);
+    } else if ((feature_mask & FOTUFILM_FRAME_DENSITY_OUT) != 0) {
+        Buffer<float> density(width, height, 3);
+        const int32_t film_only = feature_mask & ~FOTUFILM_FRAME_PRINT_MTF;
+        error = run_develop(input_r, input_g, input_b, density, width, height,
+                            configuration, exposure_lut, film_only, seed,
+                            origin_x, origin_y, additional_record_exposure);
+        if (error) return error;
+        for (int channel = 0; channel < 3; ++channel) {
+            for (int row = 0; row < interior_height; ++row) {
+                const int y = interior_top + row;
+                std::memcpy(&result(interior_left, y, channel),
+                            &density(interior_left, y, channel),
+                            static_cast<size_t>(interior_width) * sizeof(float));
+            }
+        }
     } else {
         Buffer<float> density(width, height, 3);
         error = run_develop(input_r, input_g, input_b, density, width, height,
@@ -269,7 +288,8 @@ extern "C" int32_t fotufilm_halide_print(
     int32_t lut_dimension, int32_t feature_mask) {
     if (!input_r || !input_g || !input_b || !output_r || !output_g || !output_b ||
         !configuration || !film_output_lut || !paper_output_lut ||
-        width <= 0 || height <= 0 || lut_dimension != kLutDimension) {
+        width <= 0 || height <= 0 || lut_dimension != kLutDimension ||
+        (feature_mask & FOTUFILM_FRAME_ENCODE_OUT) != 0) {
         return -1;
     }
     Buffer<float> density(width, height, 3);
