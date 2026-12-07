@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import FotufilmCore
+import QuartzCore
 import UIKit
 
 /// 极简傻瓜胶片机主取景界面（专为 iPhone SE 1 代 320×568pt 屏幕优化）。
@@ -37,6 +38,7 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
 
     private let catalogue = FilmStockCatalogue.shared
     private let processor = FilmCameraProcessor.shared
+    private let store = DarkroomRollStore.shared
     private let lutBaker = FilmPreviewLUTBaker()
     private let sessionQueue = DispatchQueue(label: "com.rixhardmok.fotufilmse.cameraSession")
     private let videoDataQueue = DispatchQueue(label: "com.rixhardmok.fotufilmse.videoFrame")
@@ -48,6 +50,10 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
     private var activeLUTData: Data?
     private var livePreviewEnabled: Bool = FilmStockCatalogue.shared.liveTonePreview
     private var isRenderingPreview = false
+    private var isDevelopingInBackground = false
+    private var developingTimer: Timer?
+    private var developingStartTime: TimeInterval = 0
+    private var developingPendingCount = 0
     private var lutDebounceWorkItem: DispatchWorkItem?
     private let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)
     private lazy var liveCIContext = CIContext()
@@ -58,7 +64,6 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
     private var currentStock: FilmStockEntry?
     private var flashChoice: FlashChoice = .auto
     private var exposureEV: Float = 0.0
-    private var latestShot: DevelopedShot?
 
     // MARK: - 界面控件
     private let topBar = UIView()
@@ -85,8 +90,13 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
     private let evValueButton = UIButton(type: .system)
     private let evSlider = UISlider()
     private let thumbnailButton = UIButton(type: .custom)
+    private let rollCountBadge = UILabel()
     private let shutterButton = ShutterButton()
     private let rollButton = UIButton(type: .system)
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
 
     override var prefersStatusBarHidden: Bool { true }
 
@@ -97,9 +107,23 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
 
         setupUI()
         refreshTopAndFilmUI()
+        refreshThumbnailFromStore()
         configureCameraAuthorizationAndStart()
         syncLivePreviewState(immediateBake: true)
         catalogue.preloadAllInBackground(delaySeconds: 0.8)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleRollChanged),
+            name: DarkroomRollStore.didChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleProcessorStatusChanged(_:)),
+            name: FilmCameraProcessor.statusDidChangeNotification,
+            object: nil
+        )
 
         if !FotufilmEngine.isHalideBackendAvailable {
             updateStatusBadge(.failed(message: "底层 CPU 引擎未就绪"))
@@ -288,10 +312,21 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         thumbnailButton.layer.borderColor = UIColor(white: 0.30, alpha: 1.0).cgColor
         thumbnailButton.clipsToBounds = true
         thumbnailButton.imageView?.contentMode = .scaleAspectFill
-        thumbnailButton.setImage(UIImage(systemName: "photo"), for: .normal)
-        thumbnailButton.tintColor = UIColor(white: 0.45, alpha: 1.0)
+        thumbnailButton.setImage(UIImage(systemName: "photo.on.rectangle"), for: .normal)
+        thumbnailButton.tintColor = UIColor(white: 0.58, alpha: 1.0)
         thumbnailButton.addTarget(self, action: #selector(thumbnailTapped), for: .touchUpInside)
         controlsPanel.addSubview(thumbnailButton)
+
+        rollCountBadge.translatesAutoresizingMaskIntoConstraints = false
+        rollCountBadge.backgroundColor = accent
+        rollCountBadge.textColor = .black
+        rollCountBadge.font = .monospacedDigitSystemFont(ofSize: 10, weight: .bold)
+        rollCountBadge.textAlignment = .center
+        rollCountBadge.layer.cornerRadius = 9
+        rollCountBadge.clipsToBounds = true
+        rollCountBadge.isUserInteractionEnabled = false
+        rollCountBadge.isHidden = true
+        controlsPanel.addSubview(rollCountBadge)
 
         shutterButton.translatesAutoresizingMaskIntoConstraints = false
         shutterButton.addTarget(self, action: #selector(shutterTapped), for: .touchUpInside)
@@ -416,6 +451,11 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
             thumbnailButton.centerYAnchor.constraint(equalTo: shutterButton.centerYAnchor),
             thumbnailButton.widthAnchor.constraint(equalToConstant: 48),
             thumbnailButton.heightAnchor.constraint(equalToConstant: 48),
+
+            rollCountBadge.centerXAnchor.constraint(equalTo: thumbnailButton.trailingAnchor, constant: -2),
+            rollCountBadge.centerYAnchor.constraint(equalTo: thumbnailButton.topAnchor, constant: 2),
+            rollCountBadge.heightAnchor.constraint(equalToConstant: 18),
+            rollCountBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
 
             rollButton.trailingAnchor.constraint(equalTo: controlsPanel.trailingAnchor),
             rollButton.centerYAnchor.constraint(equalTo: shutterButton.centerYAnchor),
@@ -610,7 +650,7 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         }
 
         previewStateLock.lock()
-        let canRenderPreview = livePreviewEnabled && !isRenderingPreview
+        let canRenderPreview = livePreviewEnabled && !isRenderingPreview && !isDevelopingInBackground
         let lutData = activeLUTData
         if canRenderPreview && lutData != nil {
             isRenderingPreview = true
@@ -676,8 +716,9 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         enqueueDevelop(jpegData: jpegData)
     }
 
-    private func enqueueDevelop(jpegData: Data) {
-        guard let stock = currentStock else { return }
+    @discardableResult
+    private func enqueueDevelop(jpegData: Data) -> Bool {
+        guard let stock = currentStock else { return false }
         let ev = exposureEV
         let aged = catalogue.expiredYears
         let longEdge = catalogue.qualityMode.maxLongEdge
@@ -688,17 +729,7 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
             exposureEV: ev,
             expiredYears: aged,
             maxLongEdge: longEdge,
-            autoSaveToLibrary: autoSave,
-            onStatus: { [weak self] status in
-                self?.updateStatusBadge(status)
-            },
-            onFinished: { [weak self] shot in
-                guard let self else { return }
-                self.latestShot = shot
-                self.thumbnailButton.setImage(shot.previewImage, for: .normal)
-                self.thumbnailButton.imageView?.contentMode = .scaleAspectFill
-                self.thumbnailButton.tintColor = .clear
-            }
+            autoSaveToLibrary: autoSave
         )
 
         if !enqueued {
@@ -706,6 +737,7 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
                 self.updateStatusBadge(.failed(message: "暗房排队已满，稍候再拍"))
             }
         }
+        return enqueued
     }
 
     private func animateShutterBlink() {
@@ -715,31 +747,102 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         }
     }
 
+    private func setBackgroundDeveloping(_ developing: Bool, pendingCount: Int) {
+        previewStateLock.lock()
+        isDevelopingInBackground = developing
+        previewStateLock.unlock()
+
+        if developing {
+            // 冲洗期间让出 100% A9 CPU 算力，取景框切回零开销原生硬件预览层保持 60fps 顺滑取景
+            filteredPreviewView.isHidden = true
+            evTintOverlay.isHidden = false
+
+            let countDecreased = pendingCount < developingPendingCount
+            developingPendingCount = pendingCount
+            if developingTimer == nil || countDecreased {
+                developingStartTime = ProcessInfo.processInfo.systemUptime
+            }
+            if developingTimer == nil {
+                developingTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                    self?.refreshDevelopingBadgeText()
+                }
+            }
+            refreshDevelopingBadgeText()
+        } else {
+            developingPendingCount = 0
+            developingTimer?.invalidate()
+            developingTimer = nil
+        }
+    }
+
+    private func refreshDevelopingBadgeText() {
+        let elapsed = max(0, Int((ProcessInfo.processInfo.systemUptime - developingStartTime).rounded(.down)))
+        if developingPendingCount > 1 {
+            statusBadge.text = " 冲洗(\(developingPendingCount)) \(elapsed)s "
+        } else {
+            statusBadge.text = " 冲洗中 \(elapsed)s "
+        }
+    }
+
+    @objc private func handleRollChanged() {
+        refreshThumbnailFromStore()
+    }
+
+    @objc private func handleProcessorStatusChanged(_ notification: Notification) {
+        guard let status = notification.userInfo?["status"] as? DarkroomStatus else { return }
+        updateStatusBadge(status)
+    }
+
+    private func refreshThumbnailFromStore() {
+        let all = store.records
+        let total = all.count
+        if total > 0, let latest = all.first {
+            rollCountBadge.text = total > 99 ? "99+" : " \(total) "
+            rollCountBadge.isHidden = false
+            if let thumb = store.thumbnailImage(for: latest.id) {
+                thumbnailButton.setImage(thumb, for: .normal)
+                thumbnailButton.imageView?.contentMode = .scaleAspectFill
+                thumbnailButton.tintColor = .clear
+            }
+        } else {
+            rollCountBadge.isHidden = true
+            thumbnailButton.setImage(UIImage(systemName: "photo.on.rectangle"), for: .normal)
+            thumbnailButton.imageView?.contentMode = .scaleAspectFit
+            thumbnailButton.tintColor = UIColor(white: 0.58, alpha: 1.0)
+        }
+    }
+
     private func updateStatusBadge(_ status: DarkroomStatus) {
         switch status {
         case .ready:
+            setBackgroundDeveloping(false, pendingCount: 0)
             statusBadge.text = " 就绪 "
             statusBadge.textColor = UIColor(white: 0.88, alpha: 1.0)
             statusBadge.backgroundColor = UIColor(white: 0.14, alpha: 0.9)
         case let .developing(count):
-            statusBadge.text = " 冲洗中 \(count) "
             statusBadge.textColor = UIColor(red: 0.96, green: 0.72, blue: 0.22, alpha: 1.0)
             statusBadge.backgroundColor = UIColor(red: 0.24, green: 0.19, blue: 0.06, alpha: 0.95)
+            setBackgroundDeveloping(true, pendingCount: count)
         case let .saved(_, seconds):
+            setBackgroundDeveloping(false, pendingCount: 0)
             statusBadge.text = " ✓已存 \(String(format: "%.1fs", seconds)) "
             statusBadge.textColor = UIColor(red: 0.34, green: 0.86, blue: 0.52, alpha: 1.0)
             statusBadge.backgroundColor = UIColor(red: 0.08, green: 0.22, blue: 0.12, alpha: 0.95)
         case let .developedReady(_, seconds):
+            setBackgroundDeveloping(false, pendingCount: 0)
             statusBadge.text = " ✓已冲 \(String(format: "%.1fs", seconds)) "
             statusBadge.textColor = UIColor(red: 0.96, green: 0.72, blue: 0.22, alpha: 1.0)
             statusBadge.backgroundColor = UIColor(red: 0.22, green: 0.18, blue: 0.06, alpha: 0.95)
         case let .failed(message):
+            setBackgroundDeveloping(false, pendingCount: 0)
             statusBadge.text = " ! 注意 "
             statusBadge.textColor = UIColor(red: 1.0, green: 0.45, blue: 0.42, alpha: 1.0)
             statusBadge.backgroundColor = UIColor(red: 0.26, green: 0.08, blue: 0.08, alpha: 0.95)
-            let alert = UIAlertController(title: "提示", message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "知道了", style: .default))
-            present(alert, animated: true)
+            if presentedViewController == nil {
+                let alert = UIAlertController(title: "提示", message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "知道了", style: .default))
+                present(alert, animated: true)
+            }
         }
     }
 
@@ -756,7 +859,7 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
             self.syncLivePreviewState(immediateBake: true)
         }
         if let sheet = settingsVC.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
+            sheet.detents = [.large()]
             sheet.prefersGrabberVisible = true
         }
         present(settingsVC, animated: true)
@@ -851,22 +954,19 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
             }
         )
         if let sheet = picker.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
+            sheet.detents = [.large()]
             sheet.prefersGrabberVisible = true
         }
         present(picker, animated: true)
     }
 
     @objc private func thumbnailTapped() {
-        guard let latestShot else { return }
-        let previewVC = PhotoPreviewViewController(shot: latestShot) { [weak self] updatedShot in
-            guard let self else { return }
-            self.latestShot = updatedShot
-            if updatedShot.savedToLibrary {
-                self.updateStatusBadge(.saved(stockName: updatedShot.stockName, seconds: updatedShot.elapsedSeconds))
-            }
+        let rollVC = DarkroomRollViewController { [weak self] importedData in
+            self?.enqueueDevelop(jpegData: importedData) ?? false
         }
-        present(previewVC, animated: true)
+        let nav = UINavigationController(rootViewController: rollVC)
+        nav.modalPresentationStyle = .fullScreen
+        present(nav, animated: true)
     }
 
     @objc private func openSettingsTapped() {

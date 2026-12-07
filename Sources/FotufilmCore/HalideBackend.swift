@@ -208,9 +208,9 @@ enum HalideBackend {
         #if os(iOS)
         let physical = ProcessInfo.processInfo.physicalMemory
         let systemAvail = ProcessMemory.systemAvailableBytes()
-        // 2GB 设备（如 iPhone SE 1 代）控制在 48 MiB 以内，防止大图分块显影触发 jetsam 内存杀进程。
-        let cap = physical <= 2_500_000_000 ? (48 << 20) : (96 << 20)
-        return max(16 << 20, min(cap, systemAvail / 4))
+        // 2GB 设备（如 iPhone SE 1 代）使用 96 MiB 分块预算，避免大图退化为高重叠 2D 小块拖慢显影，同时保持安全内存余量。
+        let cap = physical <= 2_500_000_000 ? (96 << 20) : (128 << 20)
+        return max(24 << 20, min(cap, systemAvail / 3))
         #else
         return 192 << 20
         #endif

@@ -2,34 +2,34 @@ import FotufilmCore
 import Foundation
 import UIKit
 
-/// 成片输出分辨率档位：7MP 黄金档兼顾 iPhone SE 1 代 2GB 内存与出片速度，12MP 保留原传感器全像素。
+/// 成片输出分辨率档位：默认快拍 2MP 贴合 Apple A9 纯 CPU 算力（数秒出片），最高支持 12MP 原传感器全像素。
 enum QualityMode: String, CaseIterable {
-    case gold7MP
+    case fast2MP
+    case balanced5MP
     case max12MP
 
     var maxLongEdge: Int {
         switch self {
-        case .gold7MP: return 3024
+        case .fast2MP: return 1600
+        case .balanced5MP: return 2560
         case .max12MP: return 4032
         }
     }
 
     var pillTitle: String {
         switch self {
-        case .gold7MP: return "7MP 黄金"
-        case .max12MP: return "12MP 原片"
+        case .fast2MP: return "快拍 2MP"
+        case .balanced5MP: return "清晰 5MP"
+        case .max12MP: return "原片 12MP"
         }
     }
 
-    var detailDescription: String {
+    var detailNote: String {
         switch self {
-        case .gold7MP: return "约 700 万像素（3024px 长边，快且稳）"
-        case .max12MP: return "约 1200 万原图（4032px 长边，细节拉满）"
+        case .fast2MP: return "约 3~6 秒 · 手机屏高清与社交分享，日常推荐"
+        case .balanced5MP: return "约 10~18 秒 · 细节更丰富，适合放大切图"
+        case .max12MP: return "约 40~60 秒 · 传感器全像素，适合冲印留档"
         }
-    }
-
-    func toggled() -> QualityMode {
-        self == .gold7MP ? .max12MP : .gold7MP
     }
 }
 
@@ -247,7 +247,7 @@ final class FilmStockCatalogue {
         get {
             guard let raw = UserDefaults.standard.string(forKey: Keys.qualityMode),
                   let mode = QualityMode(rawValue: raw) else {
-                return .gold7MP
+                return .fast2MP
             }
             return mode
         }

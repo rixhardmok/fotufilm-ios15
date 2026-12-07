@@ -48,6 +48,7 @@ xcrun swiftc \
   -framework AVFoundation \
   -framework CoreImage \
   -framework Photos \
+  -framework PhotosUI \
   -framework CoreGraphics \
   -framework ImageIO \
   -framework QuartzCore \
@@ -91,7 +92,7 @@ cat > "$OUT_DIR/安装说明-爱思助手与巨魔.txt" <<'TXT'
 - 适用机型：iPhone SE（第 1 代，Apple A9，arm64）及所有 iOS 15.0+ 的 iPhone
 - 渲染引擎：纯 CPU 离线物理显影（零 Metal / 零网络依赖 / 2GB 内存分块防闪退）
 - 内置胶卷：全部 47 款真实物理校准胶卷（含柯达 Portra 400、Gold 200、CineStill 800T、富士 Pro 400H、Velvia 50 等）
-- 默认画质：7MP 黄金档（快且稳），顶部可一键切换 12MP 原片档
+- 默认画质：快拍 2MP 档（SE 1 代约 3~6 秒极速出片），可在右上角齿轮设置切换清晰 5MP / 12MP 原片档；内置暗房多图相册防丢图并支持从系统相册导入冲印
 
 二、安装方法（把 Fotufilm-iOS15-SE1.ipa 下载到电脑后）
 1. 【已越狱设备（推荐 · 爱思助手）】

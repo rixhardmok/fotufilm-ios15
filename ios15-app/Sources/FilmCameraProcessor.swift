@@ -6,16 +6,10 @@ import Photos
 import UIKit
 import UniformTypeIdentifiers
 
-/// 单张胶片成片结果，用于取景器左下角缩略图及全屏看图页展示。
+/// 单张胶片成片结果（已自动写入 DarkroomRollStore 磁盘底片库）。
 struct DevelopedShot {
+    let record: DarkroomShotRecord
     let previewImage: UIImage
-    let jpegData: Data
-    let stockName: String
-    let exposureEV: Float
-    let expiredYears: Float
-    var savedToLibrary: Bool
-    var saveErrorMessage: String?
-    let elapsedSeconds: Double
 }
 
 /// 暗房后台冲洗状态。
@@ -27,22 +21,32 @@ enum DarkroomStatus {
     case failed(message: String)
 }
 
-/// 纯 CPU 离线胶片显影管线（专为 iPhone SE 1 代 2GB 内存优化）。
-/// - 使用串行后台队列与最多 3 张排队限制，防止连拍触发内存超限闪退；
-/// - 锁定 `.legacy` 分块显影路径（iOS 2GB 设备自动控制在 48 MiB 切片内）；
-/// - 成片统一编码为标准 sRGB JPEG 并写回系统相册，确保老款 sRGB 屏幕与社交分享零偏色。
+/// 纯 CPU 离线胶片显影与相册保存管线（专为 iPhone SE 1 代 2GB 内存优化）。
+/// - 显影使用串行队列并最多允许 5 张排队，同时逐段释放中间浮点缓冲防止内存超限闪退；
+/// - 存入系统相册拆分为独立 `saveQueue`，点击保存即时执行，绝不被后台第 2 张冲洗阻塞。
 final class FilmCameraProcessor {
     static let shared = FilmCameraProcessor()
+    static let statusDidChangeNotification = Notification.Name("FotufilmSE.DarkroomStatusDidChange")
 
-    private let queue = DispatchQueue(label: "com.rixhardmok.fotufilmse.develop", qos: .userInitiated)
+    private let developQueue = DispatchQueue(label: "com.rixhardmok.fotufilmse.develop", qos: .userInitiated)
+    private let saveQueue = DispatchQueue(label: "com.rixhardmok.fotufilmse.photoSave", qos: .userInitiated)
     private let stateLock = NSLock()
     private var pendingJobs = 0
-    private let maxPendingJobs = 3
+    private let maxPendingJobs = 5
+    private var currentStatus: DarkroomStatus = .ready
+
+    var pendingJobCount: Int {
+        stateLock.syncLocked { pendingJobs }
+    }
+
+    var lastStatus: DarkroomStatus {
+        stateLock.syncLocked { currentStatus }
+    }
 
     private init() {}
 
-    /// 将刚刚拍摄的 JPEG 原始照片放入暗房后台队列冲洗，并按需自动保存到系统相册。
-    /// 若队列已积压达到上限（3 张），立即返回 `false` 以保护 2GB 设备内存安全。
+    /// 将刚刚拍摄或从相册导入的图片数据放入暗房后台队列冲洗，洗完后自动写入磁盘底片库，并按需自动存入系统相册。
+    /// 若队列已积压达到上限（5 张），立即返回 `false` 以保护 2GB 设备内存安全。
     @discardableResult
     func enqueueCapture(
         jpegData: Data,
@@ -51,8 +55,8 @@ final class FilmCameraProcessor {
         expiredYears: Float,
         maxLongEdge: Int,
         autoSaveToLibrary: Bool,
-        onStatus: @escaping (DarkroomStatus) -> Void,
-        onFinished: @escaping (DevelopedShot) -> Void
+        onStatus: ((DarkroomStatus) -> Void)? = nil,
+        onFinished: ((DevelopedShot) -> Void)? = nil
     ) -> Bool {
         let acceptedCount: Int? = stateLock.syncLocked {
             guard pendingJobs < maxPendingJobs else { return nil }
@@ -63,11 +67,9 @@ final class FilmCameraProcessor {
             return false
         }
 
-        DispatchQueue.main.async {
-            onStatus(.developing(pendingCount: initialCount))
-        }
+        publishStatus(.developing(pendingCount: initialCount), handler: onStatus)
 
-        queue.async { [weak self] in
+        developQueue.async { [weak self] in
             guard let self else { return }
             let start = ProcessInfo.processInfo.systemUptime
 
@@ -86,16 +88,27 @@ final class FilmCameraProcessor {
                     if autoSaveToLibrary {
                         (saved, saveError) = self.saveJPEGToPhotoLibrary(developed.jpegData)
                     }
-                    let shot = DevelopedShot(
-                        previewImage: developed.previewImage,
+                    guard let record = DarkroomRollStore.shared.addShot(
                         jpegData: developed.jpegData,
                         stockName: stockDefinition.name,
                         exposureEV: exposureEV,
                         expiredYears: expiredYears,
-                        savedToLibrary: saved,
-                        saveErrorMessage: saveError,
-                        elapsedSeconds: elapsed
-                    )
+                        elapsedSeconds: elapsed,
+                        pixelWidth: developed.width,
+                        pixelHeight: developed.height,
+                        savedToLibrary: saved
+                    ) else {
+                        throw NSError(
+                            domain: "FotufilmSE",
+                            code: 11,
+                            userInfo: [NSLocalizedDescriptionKey: "保存底片到暗房相册失败，请检查存储空间"]
+                        )
+                    }
+                    if let saveError {
+                        // 即使自动存系统相册被拒，底片也已安全保存在暗房相册中
+                        _ = saveError
+                    }
+                    let shot = DevelopedShot(record: record, previewImage: developed.previewImage)
                     return .success(shot)
                 } catch {
                     return .failure(error)
@@ -107,39 +120,107 @@ final class FilmCameraProcessor {
                 return self.pendingJobs
             }
 
-            DispatchQueue.main.async {
-                switch result {
-                case let .success(shot):
-                    onFinished(shot)
-                    if remaining > 0 {
-                        onStatus(.developing(pendingCount: remaining))
-                    } else if let saveError = shot.saveErrorMessage {
-                        onStatus(.failed(message: saveError))
-                    } else if shot.savedToLibrary {
-                        onStatus(.saved(stockName: shot.stockName, seconds: shot.elapsedSeconds))
-                    } else {
-                        onStatus(.developedReady(stockName: shot.stockName, seconds: shot.elapsedSeconds))
-                    }
-                case let .failure(error):
-                    if remaining > 0 {
-                        onStatus(.developing(pendingCount: remaining))
-                    } else {
-                        onStatus(.failed(message: "显影失败：\(error.localizedDescription)"))
-                    }
+            switch result {
+            case let .success(shot):
+                DispatchQueue.main.async {
+                    onFinished?(shot)
+                }
+                if remaining > 0 {
+                    self.publishStatus(.developing(pendingCount: remaining), handler: onStatus)
+                } else if shot.record.savedToLibrary {
+                    self.publishStatus(
+                        .saved(stockName: shot.record.stockName, seconds: shot.record.elapsedSeconds),
+                        handler: onStatus
+                    )
+                } else {
+                    self.publishStatus(
+                        .developedReady(stockName: shot.record.stockName, seconds: shot.record.elapsedSeconds),
+                        handler: onStatus
+                    )
+                }
+            case let .failure(error):
+                if remaining > 0 {
+                    self.publishStatus(.developing(pendingCount: remaining), handler: onStatus)
+                } else {
+                    self.publishStatus(.failed(message: "显影失败：\(error.localizedDescription)"), handler: onStatus)
                 }
             }
         }
         return true
     }
 
-    /// 在预览页手动点击“保存到相册”时异步写入系统相册。
-    func saveToPhotoLibrary(_ jpegData: Data, completion: @escaping (Bool, String?) -> Void) {
-        queue.async { [weak self] in
+    /// 在独立保存队列中把暗房底片写入 iPhone 系统相册，绝不被后台显影队列阻塞。
+    func saveRecordToPhotoLibrary(_ recordID: UUID, completion: @escaping (Bool, String?) -> Void) {
+        saveQueue.async { [weak self] in
             guard let self else { return }
-            let (ok, err) = self.saveJPEGToPhotoLibrary(jpegData)
+            guard let data = DarkroomRollStore.shared.jpegData(for: recordID) else {
+                DispatchQueue.main.async {
+                    completion(false, "未找到本地底片文件，可能已被删除")
+                }
+                return
+            }
+            let (ok, err) = self.saveJPEGToPhotoLibrary(data)
+            if ok {
+                DarkroomRollStore.shared.markSaved(id: recordID)
+            }
             DispatchQueue.main.async {
                 completion(ok, err)
             }
+        }
+    }
+
+    /// 在独立保存队列中把所有尚未保存的暗房底片批量写入系统相册。
+    func saveAllUnsavedToPhotoLibrary(completion: @escaping (_ savedCount: Int, _ failedMessage: String?) -> Void) {
+        let unsavedIDs = DarkroomRollStore.shared.records
+            .filter { !$0.savedToLibrary }
+            .map(\.id)
+
+        guard !unsavedIDs.isEmpty else {
+            DispatchQueue.main.async {
+                completion(0, nil)
+            }
+            return
+        }
+
+        saveQueue.async { [weak self] in
+            guard let self else { return }
+            var savedCount = 0
+            var firstError: String?
+
+            for id in unsavedIDs {
+                autoreleasepool {
+                    guard let data = DarkroomRollStore.shared.jpegData(for: id) else { return }
+                    let (ok, err) = self.saveJPEGToPhotoLibrary(data)
+                    if ok {
+                        savedCount += 1
+                        DarkroomRollStore.shared.markSaved(id: id)
+                    } else if firstError == nil {
+                        firstError = err
+                    }
+                }
+                if firstError != nil && savedCount == 0 {
+                    // 常见于无相册权限，避免重复请求弹窗
+                    break
+                }
+            }
+
+            DispatchQueue.main.async {
+                completion(savedCount, firstError)
+            }
+        }
+    }
+
+    private func publishStatus(_ status: DarkroomStatus, handler: ((DarkroomStatus) -> Void)?) {
+        stateLock.syncLocked {
+            currentStatus = status
+        }
+        DispatchQueue.main.async {
+            handler?(status)
+            NotificationCenter.default.post(
+                name: Self.statusDidChangeNotification,
+                object: self,
+                userInfo: ["status": status]
+            )
         }
     }
 
@@ -149,7 +230,7 @@ final class FilmCameraProcessor {
         exposureEV: Float,
         expiredYears: Float,
         maxLongEdge: Int
-    ) throws -> (jpegData: Data, previewImage: UIImage) {
+    ) throws -> (jpegData: Data, previewImage: UIImage, width: Int, height: Int) {
         // 1. 直接按目标长边降采样解码，并自动根据 EXIF 方向扶正，避免先分配超大原图再缩放。
         guard let source = CGImageSourceCreateWithData(jpegData as CFData, nil) else {
             throw NSError(domain: "FotufilmSE", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法读取拍摄照片"])
@@ -235,7 +316,7 @@ final class FilmCameraProcessor {
             linearPlanes = ImageBuffer(width: width, height: height, planes: [planeR, planeG, planeB])
         }
 
-        // 3. 构建物理胶片参数（固定走 .legacy 48MiB 分块路径，绝不触发 1.5GB 整帧 Layered Transport）。
+        // 3. 构建物理胶片参数（固定走 .legacy 分块路径，绝不触发 1.5GB 整帧 Layered Transport）。
         var stock = stockDefinition.stock
         stock.layeredTransport = nil
 
@@ -247,53 +328,60 @@ final class FilmCameraProcessor {
         options.seed = UInt64.random(in: 1...UInt64(UInt32.max))
 
         let engine = FotufilmEngine(stock: stock, options: options)
-        let developed = try engine.processChecked(linearRGB: linearPlanes!)
+        var developed: ImageBuffer? = try engine.processChecked(linearRGB: linearPlanes!)
         linearPlanes = nil
 
-        // 4. 将显影输出的线性 Display P3 图像转为 sRGB 8-bit RGBA（含肩部曲线滚降与三角抖动防断层）。
-        var outRGBA = [UInt8](repeating: 255, count: pixelCount * 4)
-        let knee = options.sdrShoulderKnee(for: stock)
-        let ditherSeed = UInt32(truncatingIfNeeded: options.seed)
+        // 4. 将显影输出的线性 Display P3 图像转为 sRGB 8-bit RGBA（含肩部曲线滚降与三角抖动防断层），
+        // 转换完成后立即释放浮点平面缓存以降低 2GB 峰值内存。
+        let outData: Data
+        do {
+            var outRGBA = [UInt8](repeating: 255, count: pixelCount * 4)
+            let knee = options.sdrShoulderKnee(for: stock)
+            let ditherSeed = UInt32(truncatingIfNeeded: options.seed)
 
-        outRGBA.withUnsafeMutableBufferPointer { dstBuf in
-            developed.planes[0].withUnsafeBufferPointer { rBuf in
-                developed.planes[1].withUnsafeBufferPointer { gBuf in
-                    developed.planes[2].withUnsafeBufferPointer { bBuf in
-                        guard let dst = dstBuf.baseAddress,
-                              let rr = rBuf.baseAddress,
-                              let gg = gBuf.baseAddress,
-                              let bb = bBuf.baseAddress else { return }
-                        DispatchQueue.concurrentPerform(iterations: height) { y in
-                            let row = y * width
-                            for x in 0..<width {
-                                let idx = row + x
-                                let base = idx * 4
-                                let srgbLinear = ColorScience.linearDisplayP3ToSRGB(
-                                    SIMD3<Float>(rr[idx], gg[idx], bb[idx])
-                                )
-                                for c in 0..<3 {
-                                    let rolled = ColorScience.displayShoulder(srgbLinear[c], knee: knee)
-                                    let clamped = min(max(rolled.isFinite ? rolled : 0, 0), 1)
-                                    let encoded = ColorScience.linearToSrgb(clamped)
-                                    let dither = triangularDither(
-                                        index: UInt32(idx),
-                                        channel: UInt32(c),
-                                        seed: ditherSeed
-                                    )
-                                    let quantized = min(max(encoded * 255.0 + 0.5 + dither, 0), 255)
-                                    dst[base + c] = UInt8(quantized)
+            if let devBuffer = developed {
+                outRGBA.withUnsafeMutableBufferPointer { dstBuf in
+                    devBuffer.planes[0].withUnsafeBufferPointer { rBuf in
+                        devBuffer.planes[1].withUnsafeBufferPointer { gBuf in
+                            devBuffer.planes[2].withUnsafeBufferPointer { bBuf in
+                                guard let dst = dstBuf.baseAddress,
+                                      let rr = rBuf.baseAddress,
+                                      let gg = gBuf.baseAddress,
+                                      let bb = bBuf.baseAddress else { return }
+                                DispatchQueue.concurrentPerform(iterations: height) { y in
+                                    let row = y * width
+                                    for x in 0..<width {
+                                        let idx = row + x
+                                        let base = idx * 4
+                                        let srgbLinear = ColorScience.linearDisplayP3ToSRGB(
+                                            SIMD3<Float>(rr[idx], gg[idx], bb[idx])
+                                        )
+                                        for c in 0..<3 {
+                                            let rolled = ColorScience.displayShoulder(srgbLinear[c], knee: knee)
+                                            let clamped = min(max(rolled.isFinite ? rolled : 0, 0), 1)
+                                            let encoded = ColorScience.linearToSrgb(clamped)
+                                            let dither = triangularDither(
+                                                index: UInt32(idx),
+                                                channel: UInt32(c),
+                                                seed: ditherSeed
+                                            )
+                                            let quantized = min(max(encoded * 255.0 + 0.5 + dither, 0), 255)
+                                            dst[base + c] = UInt8(quantized)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+            developed = nil
+            outData = Data(outRGBA)
         }
 
         guard let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
             throw NSError(domain: "FotufilmSE", code: 6, userInfo: [NSLocalizedDescriptionKey: "sRGB 色彩空间不可用"])
         }
-        let outData = Data(outRGBA)
         guard let provider = CGDataProvider(data: outData as CFData) else {
             throw NSError(domain: "FotufilmSE", code: 7, userInfo: [NSLocalizedDescriptionKey: "构造输出图像失败"])
         }
@@ -316,7 +404,7 @@ final class FilmCameraProcessor {
             throw NSError(domain: "FotufilmSE", code: 8, userInfo: [NSLocalizedDescriptionKey: "生成 CGImage 失败"])
         }
 
-        // 5. 压制成 JPEG 字节流并顺便生成一张轻量小预览图（长边 <= 720px），避免大图直接挂在 UI 上占内存。
+        // 5. 压制成 JPEG 字节流并生成轻量小预览图（长边 <= 320px）。
         let encodedJPEG = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(
             encodedJPEG,
@@ -340,7 +428,7 @@ final class FilmCameraProcessor {
 
         let jpegBytes = encodedJPEG as Data
         let previewUIImage = Self.makePreviewUIImage(fromJPEG: jpegBytes) ?? UIImage(cgImage: cgOutput)
-        return (jpegBytes, previewUIImage)
+        return (jpegBytes, previewUIImage, width, height)
     }
 
     private static func makePreviewUIImage(fromJPEG data: Data) -> UIImage? {
@@ -348,7 +436,7 @@ final class FilmCameraProcessor {
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 720,
+            kCGImageSourceThumbnailMaxPixelSize: 320,
             kCGImageSourceShouldCacheImmediately: true
         ]
         guard let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
@@ -371,15 +459,19 @@ final class FilmCameraProcessor {
         }
 
         guard authorized else {
-            return (false, "未获得“添加照片”相册权限，请在系统设置中开启")
+            return (false, "未获得“添加照片”相册权限，请在系统“设置 → 胶片机 → 照片”中开启")
         }
 
         var savedSuccess = false
         var savedError: String?
         let saveSem = DispatchSemaphore(value: 0)
+        let creationOptions = PHAssetResourceCreationOptions()
+        creationOptions.uniformTypeIdentifier = UTType.jpeg.identifier
+        creationOptions.originalFilename = "FotufilmSE_\(Int(Date().timeIntervalSince1970)).jpg"
+
         PHPhotoLibrary.shared().performChanges({
             let request = PHAssetCreationRequest.forAsset()
-            request.addResource(with: .photo, data: jpegData, options: nil)
+            request.addResource(with: .photo, data: jpegData, options: creationOptions)
         }, completionHandler: { success, error in
             savedSuccess = success
             if !success {
