@@ -97,7 +97,7 @@ public struct SceneImage {
             image = raw.outputImage
         } else {
             associatedEXRColor = associatedOpenEXRColor(url: url)
-            if #available(macOS 14.0, *) {
+            if #available(macOS 14.0, iOS 17.0, *) {
                 image = CIImage(contentsOf: url, options: [.expandToHDR: true])
             }
             if image == nil {
@@ -105,7 +105,7 @@ public struct SceneImage {
             }
             // Share the apps' eligibility rule and compare full-source renditions before crop or
             // resize.
-            if #available(macOS 14.0, *),
+            if #available(macOS 14.0, iOS 17.0, *),
                ProcessedHDRExposure.isEligible(isRaw: isRaw, declaredHeadroom: declaredHeadroom),
                let hdr = image,
                let reference = CIImage(contentsOf: url, options: [.toneMapHDRtoSDR: true]) {

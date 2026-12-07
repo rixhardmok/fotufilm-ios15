@@ -1,4 +1,4 @@
-#if canImport(Metal)
+#if canImport(Metal) && !FOTUFILM_CPU_ONLY
 import Foundation
 import Metal
 

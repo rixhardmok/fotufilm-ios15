@@ -1,6 +1,6 @@
 // iOS 15 (arm64) 纯 CPU AOT C-ABI 封装层。
-// 实现 FotufilmHalide.h 中的纯 CPU 入口，显式关闭 Metal（fotufilm_halide_metal_available() 返回 0），
-// 且不依赖 Metal.framework 或 Objective-C 运行时。
+// 接入全部 14 个纯 CPU Halide 内核（主显影/印相/直通 + Layered Transport + 负片扫描 + 三色分色），
+// 显式关闭 Metal（fotufilm_halide_metal_available() 返回 0），且不依赖 Metal.framework。
 
 #include "fotufilm_halide_ios_cpu_develop.h"
 #include "fotufilm_halide_ios_cpu_print.h"
@@ -9,13 +9,24 @@
 #include "fotufilm_halide_ios_cpu_print_reversal_monochrome.h"
 #include "fotufilm_halide_ios_cpu_plain.h"
 #include "fotufilm_halide_ios_cpu_plain_monochrome.h"
+#include "fotufilm_halide_ios_cpu_transport.h"
+#include "fotufilm_halide_ios_cpu_transport_scene.h"
+#include "fotufilm_halide_ios_cpu_transport_domain.h"
+#include "fotufilm_halide_ios_cpu_negative.h"
+#include "fotufilm_halide_ios_cpu_scan_prepare.h"
+#include "fotufilm_halide_ios_cpu_trichromatic_layer.h"
+#include "fotufilm_halide_ios_cpu_trichromatic_merge.h"
 
 #include <HalideBuffer.h>
 #include <HalideRuntime.h>
 
+#include "FotufilmFilmTileBuild.h"
 #include "FotufilmHalide.h"
+#include "FotufilmNegativeScan.h"
 #include "FotufilmResolvedFrameParams.h"
+#include "FotufilmTrichromaticMeasure.h"
 #include "Pipeline/FilmTileStore.h"
+#include "TransportFrameAot.h"
 
 #include <algorithm>
 #include <cmath>
@@ -212,7 +223,7 @@ int32_t process_tile_output(
 
 extern "C" int32_t fotufilm_halide_available(void) { return 1; }
 
-// 第一关纯 CPU AOT 构建：显式声明 Metal 后端不可用，防止调用方误切到未编译的 Metal 路径。
+// 纯 CPU AOT 构建：显式声明 Metal 后端不可用，防止调用方误切到未编译的 Metal 路径。
 extern "C" int32_t fotufilm_halide_metal_available(void) { return 0; }
 
 extern "C" int32_t fotufilm_halide_set_film_tiles(int32_t id, const float *tiles,
@@ -361,4 +372,150 @@ extern "C" int32_t fotufilm_halide_process_region(
         interior_left, interior_top, interior_width, interior_height,
         configuration, exposure_lut, film_output_lut, paper_output_lut,
         lut_dimension, feature_mask, seed, additional_record_exposure, true);
+}
+
+// ---------------------------------------------------------------------------
+// 负片扫描、三色分色扫描、Layered Transport（纯 CPU AOT）与回退桩
+// ---------------------------------------------------------------------------
+
+extern "C" int32_t fotufilm_negative_scan(const float *in, float *out, int32_t w, int32_t h,
+                                          const float *p, int32_t backend) {
+    ensure_error_handler();
+    if (!in || !out || !p || w < 1 || h < 1 || w > 40000 || h > 40000
+        || int64_t(w) * h > 150000000 || backend != 0) {
+        return -1;
+    }
+    for (int c = 0; c < 3; ++c) {
+        if (!std::isfinite(p[c]) || !std::isfinite(p[c + 3]) || p[c] < 0 || p[c + 3] < p[c]) {
+            return -1;
+        }
+    }
+    if (!std::isfinite(p[6]) || p[6] < 0.1f || p[6] > 2.0f || !std::isfinite(p[7])) return -1;
+    Buffer<float> input(const_cast<float *>(in), w, h, 3), output(out, w, h, 3);
+    Buffer<float> params(const_cast<float *>(p), 8);
+    return fotufilm_halide_ios_cpu_negative(input, params, output);
+}
+
+extern "C" int32_t fotufilm_scan_prepare(const float *in, float *out, int32_t w, int32_t h,
+                                         const float *light, int32_t lw, int32_t lh,
+                                         const float *p) {
+    ensure_error_handler();
+    if (!in || !out || !p || w < 1 || h < 1 || w > 40000 || h > 40000
+        || int64_t(w) * h > 150000000) {
+        return -1;
+    }
+    for (int i = 0; i < FOTUFILM_SCAN_PREPARE_PARAMETERS; ++i) {
+        if (!std::isfinite(p[i])) return -1;
+    }
+    const bool lit = p[0] > 0.5f;
+    if (lit && (!light || lw < 1 || lh < 1 || lw > 4096 || lh > 4096)) return -1;
+    static const float none[3] = {1, 1, 1};
+    auto input = Buffer<float>::make_interleaved(const_cast<float *>(in), w, h, 4);
+    auto output = Buffer<float>::make_interleaved(out, w, h, 4);
+    auto cells = Buffer<float>::make_interleaved(
+        const_cast<float *>(lit ? light : none), lit ? lw : 1, lit ? lh : 1, 3);
+    Buffer<float> params(const_cast<float *>(p), FOTUFILM_SCAN_PREPARE_PARAMETERS);
+    return fotufilm_halide_ios_cpu_scan_prepare(input, cells, params, output);
+}
+
+extern "C" int32_t fotufilm_trichromatic_layer(const float *rgba, int32_t w, int32_t h,
+                                               const float colour[3], float *layer) {
+    ensure_error_handler();
+    float weights[3];
+    if (!rgba || !layer || !fotufilm::trichromatic::valid_size(w, h)
+        || !fotufilm::trichromatic::layer_weights(colour, weights)) {
+        return -1;
+    }
+    auto input = Buffer<float>::make_interleaved(const_cast<float *>(rgba), w, h, 4);
+    Buffer<float> output(layer, w, h), params(weights, 3);
+    return fotufilm_halide_ios_cpu_trichromatic_layer(input, params, output);
+}
+
+extern "C" int32_t fotufilm_trichromatic_merge(const float *red, const float *green,
+                                               const float *blue, int32_t w, int32_t h,
+                                               const float green_affine[6],
+                                               const float blue_affine[6], uint8_t *file,
+                                               int64_t size) {
+    ensure_error_handler();
+    float p[15];
+    if (!fotufilm::trichromatic::merge_header(red, green, blue, w, h, green_affine, blue_affine,
+                                               file, size, p)) {
+        return -1;
+    }
+    Buffer<float> r(const_cast<float *>(red), w, h), g(const_cast<float *>(green), w, h),
+        b(const_cast<float *>(blue), w, h), params(p, 15);
+    auto output = Buffer<uint16_t>::make_interleaved(
+        reinterpret_cast<uint16_t *>(file + fotufilm::trichromatic::pixel_offset(h)), w, h, 3);
+    return fotufilm_halide_ios_cpu_trichromatic_merge(r, g, b, params, output);
+}
+
+extern "C" int32_t fotufilm_transport_available(int32_t backend) {
+    return backend == 0 ? 1 : 0;
+}
+
+extern "C" int32_t fotufilm_transport_component(
+    const float *exposure, float *accumulated, int32_t width, int32_t height, int32_t channels,
+    const float *stencils, int32_t backend) {
+    ensure_error_handler();
+    if (int32_t status = fotufilm_transport_validate(exposure, accumulated, width, height, channels,
+                                                     stencils, backend)) {
+        return status;
+    }
+    if (backend != 0) return -3;
+    int32_t r[FOTUFILM_TRANSPORT_LEVELS];
+    for (int l = 0; l < FOTUFILM_TRANSPORT_LEVELS; ++l) r[l] = int32_t(stencils[l]);
+    Buffer<float> input(const_cast<float *>(exposure), width, height, channels);
+    Buffer<float> sum(accumulated, width, height, channels);
+    Buffer<float> table(const_cast<float *>(stencils), FOTUFILM_TRANSPORT_TABLE_FLOATS);
+    Buffer<float> output(width, height, channels);
+    const int status = fotufilm_halide_ios_cpu_transport(
+        input, sum, table, r[0], r[1], r[2], r[3], r[4], r[5],
+        r[6], r[7], r[8], r[9], r[10], r[11], r[12], output);
+    if (!status) std::copy_n(output.data(), int64_t(width) * height * channels, accumulated);
+    return status;
+}
+
+extern "C" fotufilm_transport_frame *fotufilm_transport_frame_begin(
+    const float *scene, const float *configuration, float *sum, int32_t width, int32_t height,
+    int32_t channels, int32_t backend) {
+    ensure_error_handler();
+    if (backend != 0) return nullptr;
+    return fotufilm::transport_frame::begin(
+        fotufilm_halide_ios_cpu_transport_domain,
+        fotufilm_halide_ios_cpu_transport_scene,
+        nullptr, scene, configuration, sum, width, height, channels);
+}
+
+extern "C" int32_t fotufilm_transport_frame_add(fotufilm_transport_frame *frame,
+                                                const float *configuration,
+                                                const float *exposure_lut, const float *stencils) {
+    return fotufilm::transport_frame::add(frame, configuration, exposure_lut, stencils);
+}
+
+extern "C" int32_t fotufilm_transport_frame_finish(fotufilm_transport_frame *frame, int32_t deliver) {
+    return fotufilm::transport_frame::finish(frame, deliver);
+}
+
+extern "C" int32_t fotufilm_transport_metal_buffers_available(void) { return 0; }
+
+extern "C" fotufilm_transport_frame *fotufilm_transport_frame_begin_metal(
+    uint64_t, const float *, uint64_t, int32_t, int32_t, int32_t) {
+    return nullptr;
+}
+
+// 颗粒 tile 构建与单平面高斯模糊：无 Halide JIT 编译器时返回错误码，由 Swift 纯 CPU 参考路径接管。
+extern "C" int32_t fotufilm_film_tile_build(int32_t, int32_t, int32_t, const float *, int32_t,
+                                            const float *, const float *, int32_t, uint32_t,
+                                            int32_t, float *) {
+    return -3;
+}
+
+extern "C" int32_t fotufilm_halide_gaussian(
+    const float *, float *, int32_t, int32_t, float, int32_t) {
+    return -1;
+}
+
+extern "C" int32_t fotufilm_halide_approximate_gaussian(
+    const float *, float *, int32_t, int32_t, int32_t) {
+    return -1;
 }

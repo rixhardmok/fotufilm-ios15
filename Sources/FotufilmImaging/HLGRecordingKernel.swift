@@ -1,6 +1,6 @@
 import Foundation
 
-#if canImport(Metal)
+#if canImport(Metal) && !FOTUFILM_CPU_ONLY
 import Metal
 #endif
 
@@ -50,7 +50,7 @@ public enum HLGRecordingKernel {
         SIMD2(PrintEncoding.hlgB, PrintEncoding.hlgC)
     }
 
-    #if canImport(Metal)
+    #if canImport(Metal) && !FOTUFILM_CPU_ONLY
     /// Production compile options shared with parity tests. Fast math is disabled for CPU/GPU
     /// agreement.
     public static var compileOptions: MTLCompileOptions {

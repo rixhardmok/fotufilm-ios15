@@ -1,0 +1,67 @@
+name: Build iOS 15 arm64 Swift Engine
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-ios15-engine.yml'
+      - 'tools/build-ios15-engine.sh'
+      - 'tools/verify-ios15-engine.sh'
+      - 'tools/build-ios15-cpu-aot.sh'
+      - 'tools/verify-ios15-cpu-aot.sh'
+      - 'tools/generate_halide_ios_cpu.cpp'
+      - 'tools/fotufilm_ios_cpu_shim.cpp'
+      - 'Sources/FotufilmCore/**'
+      - 'Sources/FotufilmImaging/**'
+      - 'Sources/FotufilmEditModel/**'
+      - 'Sources/FotufilmStockMatch/**'
+      - 'Sources/FotufilmHalide/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios15-swift-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios15-arm64-engine:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Homebrew downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: ${{ runner.os }}-${{ runner.arch }}-homebrew-halide-v1
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-homebrew-halide-
+
+      - name: Install Halide compiler toolchain
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install halide
+          HALIDE_PREFIX="$(brew --prefix halide)"
+          echo "HALIDE_ROOT=$HALIDE_PREFIX" >> "$GITHUB_ENV"
+          echo "Halide installed at: $HALIDE_PREFIX"
+
+      - name: Build iOS 15.0 (arm64) CPU-only Swift + Halide AOT Engine
+        env:
+          IOS_DEPLOYMENT_TARGET: '15.0'
+        run: bash tools/build-ios15-engine.sh build/ios15-arm64-engine-artifact
+
+      - name: Verify iOS 15.0 Swift Engine modules, symbols, minos, and no-Metal link
+        env:
+          IOS_DEPLOYMENT_TARGET: '15.0'
+        run: bash tools/verify-ios15-engine.sh build/ios15-arm64-engine-artifact
+
+      - name: Upload iOS 15 arm64 Swift Engine artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fotufilm-ios15-arm64-engine
+          path: build/ios15-arm64-engine-artifact
+          if-no-files-found: error
+          retention-days: 30

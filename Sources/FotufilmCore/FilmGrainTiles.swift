@@ -255,7 +255,7 @@ extension FilmGrain {
                        terms: [(sigma: Float, weight: Float)], sublayers: [TileSublayer],
                        seed: UInt32, record: Int) -> [Float]? {
         if builder == .metal {
-            #if canImport(Metal)
+            #if canImport(Metal) && !FOTUFILM_CPU_ONLY
             return FilmTileMetalBuilder.shared?.build(
                 texels: texels, supersample: supersample, markShape: Self.markShape, terms: terms,
                 sublayers: sublayers, seed: seed, record: record)

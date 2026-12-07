@@ -204,7 +204,17 @@ enum HalideBackend {
 
     /// What the engine's own intermediates may use, over and above the
     /// caller's frame-sized input and output.
-    static let defaultMemoryBudget = 192 << 20
+    static var defaultMemoryBudget: Int {
+        #if os(iOS)
+        let physical = ProcessInfo.processInfo.physicalMemory
+        let systemAvail = ProcessMemory.systemAvailableBytes()
+        // 2GB 设备（如 iPhone SE 1 代）控制在 48 MiB 以内，防止大图分块显影触发 jetsam 内存杀进程。
+        let cap = physical <= 2_500_000_000 ? (48 << 20) : (96 << 20)
+        return max(16 << 20, min(cap, systemAvail / 4))
+        #else
+        return 192 << 20
+        #endif
+    }
 
     /// Peak live intermediate bytes per pixel handed to the engine, across
     /// the fused develop-and-print pipeline.
