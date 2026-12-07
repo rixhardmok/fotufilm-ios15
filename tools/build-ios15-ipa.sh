@@ -46,6 +46,7 @@ xcrun swiftc \
   "$ENGINE_STAGE/lib/libfotufilm_ios15_cpu_aot.a" \
   -framework UIKit \
   -framework AVFoundation \
+  -framework CoreImage \
   -framework Photos \
   -framework CoreGraphics \
   -framework ImageIO \

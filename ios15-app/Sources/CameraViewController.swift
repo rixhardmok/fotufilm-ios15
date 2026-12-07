@@ -37,6 +37,7 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
 
     private let catalogue = FilmStockCatalogue.shared
     private let processor = FilmCameraProcessor.shared
+    private let lutBaker = FilmPreviewLUTBaker()
     private let sessionQueue = DispatchQueue(label: "com.rixhardmok.fotufilmse.cameraSession")
     private let videoDataQueue = DispatchQueue(label: "com.rixhardmok.fotufilmse.videoFrame")
 
@@ -45,6 +46,12 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
     private let videoDataOutput = AVCaptureVideoDataOutput()
     private let silentLock = NSLock()
     private var wantsSilentFrame = false
+    private let previewStateLock = NSLock()
+    private var activeLUTData: Data?
+    private var livePreviewEnabled: Bool = FilmStockCatalogue.shared.liveTonePreview
+    private var isRenderingPreview = false
+    private var lutDebounceWorkItem: DispatchWorkItem?
+    private let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)
     private lazy var silentCIContext = CIContext()
     private var videoInput: AVCaptureDeviceInput?
     private var cameraPosition: AVCaptureDevice.Position = .back
@@ -64,6 +71,7 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
 
     private let viewfinderContainer = UIView()
     private let previewView = CameraPreviewView()
+    private let filteredPreviewView = UIImageView()
     private let gridOverlay = GridOverlayView()
     private let focusIndicator = UIView()
     private let shutterFlashView = UIView()
@@ -92,10 +100,12 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         setupUI()
         refreshTopAndFilmUI()
         configureCameraAuthorizationAndStart()
+        syncLivePreviewState(immediateBake: true)
+        catalogue.preloadAllInBackground(delaySeconds: 0.8)
 
         if !FotufilmEngine.isHalideBackendAvailable {
             updateStatusBadge(.failed(message: "底层 CPU 引擎未就绪"))
-        } else if catalogue.entries.isEmpty {
+        } else if currentStock == nil {
             updateStatusBadge(.failed(message: catalogue.loadErrorText ?? "未找到胶卷配置"))
         }
     }
@@ -164,6 +174,13 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         previewView.previewLayer.videoGravity = .resizeAspectFill
         previewView.previewLayer.session = captureSession
         viewfinderContainer.addSubview(previewView)
+
+        filteredPreviewView.translatesAutoresizingMaskIntoConstraints = false
+        filteredPreviewView.contentMode = .scaleAspectFill
+        filteredPreviewView.clipsToBounds = true
+        filteredPreviewView.isUserInteractionEnabled = false
+        filteredPreviewView.isHidden = !catalogue.liveTonePreview
+        viewfinderContainer.addSubview(filteredPreviewView)
 
         evTintOverlay.translatesAutoresizingMaskIntoConstraints = false
         evTintOverlay.isUserInteractionEnabled = false
@@ -330,6 +347,11 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
             previewView.trailingAnchor.constraint(equalTo: viewfinderContainer.trailingAnchor),
             previewView.bottomAnchor.constraint(equalTo: viewfinderContainer.bottomAnchor),
 
+            filteredPreviewView.topAnchor.constraint(equalTo: viewfinderContainer.topAnchor),
+            filteredPreviewView.leadingAnchor.constraint(equalTo: viewfinderContainer.leadingAnchor),
+            filteredPreviewView.trailingAnchor.constraint(equalTo: viewfinderContainer.trailingAnchor),
+            filteredPreviewView.bottomAnchor.constraint(equalTo: viewfinderContainer.bottomAnchor),
+
             evTintOverlay.topAnchor.constraint(equalTo: viewfinderContainer.topAnchor),
             evTintOverlay.leadingAnchor.constraint(equalTo: viewfinderContainer.leadingAnchor),
             evTintOverlay.trailingAnchor.constraint(equalTo: viewfinderContainer.trailingAnchor),
@@ -418,10 +440,66 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         flashButton.alpha = catalogue.silentShutter ? 0.45 : 1.0
         if let currentStock {
             stockColorDot.backgroundColor = currentStock.badgeColor
-            stockNameLabel.text = "\(currentStock.definition.name) ▾"
+            let agedYears = Int(catalogue.expiredYears.rounded())
+            if agedYears > 0 {
+                stockNameLabel.text = "\(currentStock.definition.name) · 过期\(agedYears)年 ▾"
+            } else {
+                stockNameLabel.text = "\(currentStock.definition.name) ▾"
+            }
         } else {
             stockColorDot.backgroundColor = .gray
             stockNameLabel.text = "无胶卷"
+        }
+    }
+
+    private func syncLivePreviewState(immediateBake: Bool) {
+        let enabled = catalogue.liveTonePreview
+        previewStateLock.lock()
+        livePreviewEnabled = enabled
+        if !enabled {
+            activeLUTData = nil
+        }
+        previewStateLock.unlock()
+
+        if !enabled {
+            lutDebounceWorkItem?.cancel()
+            filteredPreviewView.image = nil
+            filteredPreviewView.isHidden = true
+            evTintOverlay.isHidden = false
+            return
+        }
+        scheduleLUTBake(immediate: immediateBake)
+    }
+
+    private func scheduleLUTBake(immediate: Bool) {
+        guard catalogue.liveTonePreview, let stock = currentStock else { return }
+        lutDebounceWorkItem?.cancel()
+        let ev = exposureEV
+        let aged = catalogue.expiredYears
+        let def = stock.definition
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lutBaker.bakeAsync(
+                stockDefinition: def,
+                exposureEV: ev,
+                expiredYears: aged
+            ) { [weak self] lutData in
+                guard let self else { return }
+                self.previewStateLock.lock()
+                let stillEnabled = self.livePreviewEnabled
+                self.activeLUTData = stillEnabled ? lutData : nil
+                self.previewStateLock.unlock()
+                if stillEnabled && lutData != nil {
+                    self.evTintOverlay.isHidden = true
+                }
+            }
+        }
+        lutDebounceWorkItem = work
+        if immediate {
+            work.perform()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: work)
         }
     }
 
@@ -540,18 +618,69 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         let shouldCapture = wantsSilentFrame
         if shouldCapture { wantsSilentFrame = false }
         silentLock.unlock()
-        guard shouldCapture,
-              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
             return
         }
 
-        autoreleasepool {
-            let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-            guard let cgImage = silentCIContext.createCGImage(ciImage, from: ciImage.extent),
-                  let jpegData = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.95) else {
-                return
+        if shouldCapture {
+            autoreleasepool {
+                let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+                guard let cgImage = silentCIContext.createCGImage(ciImage, from: ciImage.extent),
+                      let jpegData = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.95) else {
+                    return
+                }
+                enqueueDevelop(jpegData: jpegData)
             }
-            enqueueDevelop(jpegData: jpegData)
+        }
+
+        previewStateLock.lock()
+        let canRenderPreview = livePreviewEnabled && !isRenderingPreview
+        let lutData = activeLUTData
+        if canRenderPreview && lutData != nil {
+            isRenderingPreview = true
+        }
+        previewStateLock.unlock()
+
+        guard canRenderPreview, let lutData else { return }
+
+        var previewImage: UIImage?
+        autoreleasepool {
+            var ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+            let extent = ciImage.extent
+            let maxEdge = max(extent.width, extent.height)
+            if maxEdge > 640, maxEdge > 0 {
+                let scale = 640.0 / maxEdge
+                ciImage = ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            }
+            if let filter = CIFilter(name: "CIColorCubeWithColorSpace") {
+                filter.setValue(ciImage, forKey: kCIInputImageKey)
+                filter.setValue(FilmPreviewLUTBaker.dimension, forKey: "inputCubeDimension")
+                filter.setValue(lutData, forKey: "inputCubeData")
+                if let srgbSpace {
+                    filter.setValue(srgbSpace, forKey: "inputColorSpace")
+                }
+                if let out = filter.outputImage,
+                   let cg = silentCIContext.createCGImage(out, from: out.extent) {
+                    previewImage = UIImage(cgImage: cg)
+                }
+            }
+        }
+
+        previewStateLock.lock()
+        isRenderingPreview = false
+        let stillEnabled = livePreviewEnabled
+        previewStateLock.unlock()
+
+        if let previewImage, stillEnabled {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.catalogue.liveTonePreview else { return }
+                self.filteredPreviewView.image = previewImage
+                if self.filteredPreviewView.isHidden {
+                    self.filteredPreviewView.isHidden = false
+                }
+                self.evTintOverlay.isHidden = true
+            }
         }
     }
 
@@ -573,12 +702,14 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
     private func enqueueDevelop(jpegData: Data) {
         guard let stock = currentStock else { return }
         let ev = exposureEV
+        let aged = catalogue.expiredYears
         let longEdge = catalogue.qualityMode.maxLongEdge
         let autoSave = catalogue.autoSaveToLibrary
         let enqueued = processor.enqueueCapture(
             jpegData: jpegData,
             stockDefinition: stock.definition,
             exposureEV: ev,
+            expiredYears: aged,
             maxLongEdge: longEdge,
             autoSaveToLibrary: autoSave,
             onStatus: { [weak self] status in
@@ -643,7 +774,9 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
 
     @objc private func settingsTapped() {
         let settingsVC = SettingsViewController { [weak self] in
-            self?.refreshTopAndFilmUI()
+            guard let self else { return }
+            self.refreshTopAndFilmUI()
+            self.syncLivePreviewState(immediateBake: true)
         }
         if let sheet = settingsVC.sheetPresentationController {
             sheet.detents = [.medium(), .large()]
@@ -662,12 +795,14 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         evSlider.value = stepped
         exposureEV = stepped
         updateEVDisplay()
+        scheduleLUTBake(immediate: false)
     }
 
     @objc private func resetEVTapped() {
         exposureEV = 0.0
         evSlider.setValue(0.0, animated: true)
         updateEVDisplay()
+        scheduleLUTBake(immediate: true)
     }
 
     private func updateEVDisplay() {
@@ -722,12 +857,22 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
     }
 
     @objc private func rollTapped() {
-        let picker = FilmRollPickerViewController(selectedID: currentStock?.id ?? "portra400") { [weak self] chosen in
-            guard let self else { return }
-            self.currentStock = chosen
-            self.catalogue.select(stockID: chosen.id)
-            self.refreshTopAndFilmUI()
-        }
+        let picker = FilmRollPickerViewController(
+            selectedID: currentStock?.id ?? "portra400",
+            expiredYears: catalogue.expiredYears,
+            onSelect: { [weak self] chosen in
+                guard let self else { return }
+                self.currentStock = chosen
+                self.catalogue.select(stockID: chosen.id)
+                self.refreshTopAndFilmUI()
+                self.scheduleLUTBake(immediate: true)
+            },
+            onExpiredYearsChanged: { [weak self] _ in
+                guard let self else { return }
+                self.refreshTopAndFilmUI()
+                self.scheduleLUTBake(immediate: false)
+            }
+        )
         if let sheet = picker.sheetPresentationController {
             sheet.detents = [.medium(), .large()]
             sheet.prefersGrabberVisible = true

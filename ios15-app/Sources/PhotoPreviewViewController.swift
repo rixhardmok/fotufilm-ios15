@@ -115,8 +115,11 @@ final class PhotoPreviewViewController: UIViewController, UIScrollViewDelegate {
         let evText = shot.exposureEV == 0
             ? "0.0 EV"
             : String(format: "%+.1f EV", shot.exposureEV)
+        let agedText = shot.expiredYears >= 1
+            ? " · 过期 \(Int(shot.expiredYears.rounded()))年"
+            : ""
         let saveText = shot.savedToLibrary ? "已存入系统相册" : "仅暂存（未存相册）"
-        infoLabel.text = "\(shot.stockName)  ·  \(evText)\n\(saveText)（显影 \(String(format: "%.1f", shot.elapsedSeconds)) 秒）"
+        infoLabel.text = "\(shot.stockName)\(agedText)  ·  \(evText)\n\(saveText)（显影 \(String(format: "%.1f", shot.elapsedSeconds)) 秒）"
 
         if shot.savedToLibrary {
             saveButton.setTitle("✓ 已存相册", for: .normal)

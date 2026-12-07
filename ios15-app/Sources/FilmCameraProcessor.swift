@@ -12,6 +12,7 @@ struct DevelopedShot {
     let jpegData: Data
     let stockName: String
     let exposureEV: Float
+    let expiredYears: Float
     var savedToLibrary: Bool
     var saveErrorMessage: String?
     let elapsedSeconds: Double
@@ -47,6 +48,7 @@ final class FilmCameraProcessor {
         jpegData: Data,
         stockDefinition: FilmStockDefinition,
         exposureEV: Float,
+        expiredYears: Float,
         maxLongEdge: Int,
         autoSaveToLibrary: Bool,
         onStatus: @escaping (DarkroomStatus) -> Void,
@@ -75,6 +77,7 @@ final class FilmCameraProcessor {
                         jpegData: jpegData,
                         stockDefinition: stockDefinition,
                         exposureEV: exposureEV,
+                        expiredYears: expiredYears,
                         maxLongEdge: maxLongEdge
                     )
                     let elapsed = ProcessInfo.processInfo.systemUptime - start
@@ -88,6 +91,7 @@ final class FilmCameraProcessor {
                         jpegData: developed.jpegData,
                         stockName: stockDefinition.name,
                         exposureEV: exposureEV,
+                        expiredYears: expiredYears,
                         savedToLibrary: saved,
                         saveErrorMessage: saveError,
                         elapsedSeconds: elapsed
@@ -143,6 +147,7 @@ final class FilmCameraProcessor {
         jpegData: Data,
         stockDefinition: FilmStockDefinition,
         exposureEV: Float,
+        expiredYears: Float,
         maxLongEdge: Int
     ) throws -> (jpegData: Data, previewImage: UIImage) {
         // 1. 直接按目标长边降采样解码，并自动根据 EXIF 方向扶正，避免先分配超大原图再缩放。
@@ -236,6 +241,7 @@ final class FilmCameraProcessor {
 
         var options = FotufilmEngine.Options()
         options.exposureEV = exposureEV
+        options.expiredYears = max(0, expiredYears)
         options.halationModel = .legacy
         options.layeredTransport = nil
         options.seed = UInt64.random(in: 1...UInt64(UInt32.max))
@@ -320,10 +326,11 @@ final class FilmCameraProcessor {
         ) else {
             throw NSError(domain: "FotufilmSE", code: 9, userInfo: [NSLocalizedDescriptionKey: "JPEG 编码器初始化失败"])
         }
+        let agedSuffix = expiredYears >= 1 ? " · Expired \(Int(expiredYears.rounded()))y" : ""
         let jpegProps: [CFString: Any] = [
             kCGImageDestinationLossyCompressionQuality: 0.93,
             kCGImagePropertyTIFFDictionary: [
-                kCGImagePropertyTIFFSoftware: "Fotufilm SE · \(stockDefinition.name)"
+                kCGImagePropertyTIFFSoftware: "Fotufilm SE · \(stockDefinition.name)\(agedSuffix)"
             ]
         ]
         CGImageDestinationAddImage(dest, cgOutput, jpegProps as CFDictionary)

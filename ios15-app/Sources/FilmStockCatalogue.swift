@@ -75,17 +75,32 @@ final class FilmStockCatalogue {
         static let qualityMode = "fotufilmse.qualityMode"
         static let autoSaveToLibrary = "fotufilmse.autoSaveToLibrary"
         static let silentShutter = "fotufilmse.silentShutter"
+        static let expiredYears = "fotufilmse.expiredYears"
+        static let liveTonePreview = "fotufilmse.liveTonePreview"
     }
 
-    let entries: [FilmStockEntry]
-    let loadErrorText: String?
+    private let cacheLock = NSLock()
+    private var currentSelectedEntry: FilmStockEntry?
+    private var cachedAllEntries: [FilmStockEntry]?
+    private var isLoadingAll = false
+    private var pendingCompletions: [([FilmStockEntry]) -> Void] = []
+    private var storedLoadErrorText: String?
 
     private(set) var favoriteIDs: Set<String>
 
-    private init() {
-        let pack = FilmStockPack.shared
-        self.loadErrorText = FilmStockPack.loadError?.localizedDescription
+    var loadErrorText: String? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return storedLoadErrorText
+    }
 
+    var selectedEntry: FilmStockEntry? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return currentSelectedEntry
+    }
+
+    private init() {
         let defaults = UserDefaults.standard
         if let savedFavs = defaults.stringArray(forKey: Keys.favoriteIDs) {
             self.favoriteIDs = Set(savedFavs)
@@ -93,39 +108,140 @@ final class FilmStockCatalogue {
             self.favoriteIDs = Set(Self.defaultFavoriteIDs)
         }
 
-        let sortedDefs = pack.stocks.values.sorted { lhs, rhs in
-            let lRank = Self.priorityRank[lhs.id] ?? Int.max
-            let rRank = Self.priorityRank[rhs.id] ?? Int.max
-            if lRank != rRank { return lRank < rRank }
-            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-        }
+        // 启动秒开关键：主线程只读取并解码当前选中的那 1 卷 JSON，其余 46 卷延后到后台加载。
+        let targetID = defaults.string(forKey: Keys.selectedStockID) ?? "portra400"
+        self.currentSelectedEntry = Self.loadSingleEntry(stockID: targetID)
+            ?? Self.loadSingleEntry(stockID: "portra400")
+            ?? Self.loadFirstAvailableSingleEntry()
+    }
 
-        self.entries = sortedDefs.map { def in
-            let isBW = def.isMonochrome ?? false
-            let isSlide = (def.isReversal ?? false) || def.id.hasPrefix("instax")
-            let isCinema = Self.cinemaStockIDs.contains(def.id) || def.nativeFormatID == "super35"
-            return FilmStockEntry(
-                id: def.id,
-                definition: def,
-                chineseNote: Self.chineseNotes[def.id] ?? (def.subtitle ?? "经典胶片物理曲线"),
-                badgeColor: Self.badgeColor(for: def.id, isBW: isBW, isSlide: isSlide, isCinema: isCinema),
-                isCinema: isCinema,
-                isSlideOrInstant: isSlide,
-                isBlackAndWhite: isBW
-            )
+    /// 延迟在后台低优先级预热全部 47 卷胶卷，不抢占开机相机取景首帧资源。
+    func preloadAllInBackground(delaySeconds: Double = 0.8) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delaySeconds) { [weak self] in
+            self?.ensureAllEntriesLoaded(qos: .utility, completion: nil)
         }
     }
 
-    var selectedEntry: FilmStockEntry? {
-        let savedID = UserDefaults.standard.string(forKey: Keys.selectedStockID)
-        if let savedID, let found = entries.first(where: { $0.id == savedID }) {
-            return found
+    /// 异步获取全部胶卷列表（若后台预热已完成则立刻在主线程回调）。
+    func loadAllEntries(completion: @escaping ([FilmStockEntry]) -> Void) {
+        ensureAllEntriesLoaded(qos: .userInitiated, completion: completion)
+    }
+
+    private func ensureAllEntriesLoaded(
+        qos: DispatchQoS.QoSClass,
+        completion: (([FilmStockEntry]) -> Void)?
+    ) {
+        cacheLock.lock()
+        if let cached = cachedAllEntries {
+            cacheLock.unlock()
+            if let completion {
+                DispatchQueue.main.async { completion(cached) }
+            }
+            return
         }
-        return entries.first(where: { $0.id == "portra400" }) ?? entries.first
+        if let completion {
+            pendingCompletions.append(completion)
+        }
+        if isLoadingAll {
+            cacheLock.unlock()
+            return
+        }
+        isLoadingAll = true
+        cacheLock.unlock()
+
+        DispatchQueue.global(qos: qos).async { [weak self] in
+            guard let self else { return }
+            let pack = FilmStockPack.shared
+            let loadErr = FilmStockPack.loadError?.localizedDescription
+            let sortedDefs = pack.stocks.values.sorted { lhs, rhs in
+                let lRank = Self.priorityRank[lhs.id] ?? Int.max
+                let rRank = Self.priorityRank[rhs.id] ?? Int.max
+                if lRank != rRank { return lRank < rRank }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+            let built = sortedDefs.map { Self.makeEntry(from: $0) }
+
+            self.cacheLock.lock()
+            self.cachedAllEntries = built
+            self.storedLoadErrorText = loadErr
+            if let curID = self.currentSelectedEntry?.id,
+               let refreshed = built.first(where: { $0.id == curID }) {
+                self.currentSelectedEntry = refreshed
+            } else if self.currentSelectedEntry == nil {
+                let savedID = UserDefaults.standard.string(forKey: Keys.selectedStockID)
+                self.currentSelectedEntry = built.first(where: { $0.id == savedID })
+                    ?? built.first(where: { $0.id == "portra400" })
+                    ?? built.first
+            }
+            let callbacks = self.pendingCompletions
+            self.pendingCompletions.removeAll()
+            self.isLoadingAll = false
+            self.cacheLock.unlock()
+
+            if !callbacks.isEmpty {
+                DispatchQueue.main.async {
+                    for cb in callbacks { cb(built) }
+                }
+            }
+        }
     }
 
     func select(stockID: String) {
         UserDefaults.standard.set(stockID, forKey: Keys.selectedStockID)
+        cacheLock.lock()
+        if let found = cachedAllEntries?.first(where: { $0.id == stockID }) {
+            currentSelectedEntry = found
+            cacheLock.unlock()
+            return
+        }
+        cacheLock.unlock()
+
+        if let loaded = Self.loadSingleEntry(stockID: stockID) {
+            cacheLock.lock()
+            currentSelectedEntry = loaded
+            cacheLock.unlock()
+        }
+    }
+
+    private static func makeEntry(from def: FilmStockDefinition) -> FilmStockEntry {
+        let isBW = def.isMonochrome ?? false
+        let isSlide = (def.isReversal ?? false) || def.id.hasPrefix("instax")
+        let isCinema = cinemaStockIDs.contains(def.id) || def.nativeFormatID == "super35"
+        return FilmStockEntry(
+            id: def.id,
+            definition: def,
+            chineseNote: chineseNotes[def.id] ?? (def.subtitle ?? "经典胶片物理曲线"),
+            badgeColor: badgeColor(for: def.id, isBW: isBW, isSlide: isSlide, isCinema: isCinema),
+            isCinema: isCinema,
+            isSlideOrInstant: isSlide,
+            isBlackAndWhite: isBW
+        )
+    }
+
+    private static func loadSingleEntry(stockID: String) -> FilmStockEntry? {
+        guard let url = Bundle.main.url(forResource: stockID, withExtension: "json", subdirectory: "Stocks"),
+              let data = try? Data(contentsOf: url),
+              let def = try? JSONDecoder().decode(FilmStockDefinition.self, from: data) else {
+            return nil
+        }
+        return makeEntry(from: def)
+    }
+
+    private static func loadFirstAvailableSingleEntry() -> FilmStockEntry? {
+        guard let dir = Bundle.main.url(forResource: "Stocks", withExtension: nil),
+              let files = try? FileManager.default.contentsOfDirectory(
+                  at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+              ) else {
+            return nil
+        }
+        for url in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+        where url.pathExtension.lowercased() == "json" {
+            if let data = try? Data(contentsOf: url),
+               let def = try? JSONDecoder().decode(FilmStockDefinition.self, from: data) {
+                return makeEntry(from: def)
+            }
+        }
+        return nil
     }
 
     var qualityMode: QualityMode {
@@ -161,6 +277,30 @@ final class FilmStockCatalogue {
         }
     }
 
+    /// 过期胶卷年份（0~30 年，0 表示新鲜出厂）。
+    var expiredYears: Float {
+        get {
+            let value = UserDefaults.standard.float(forKey: Keys.expiredYears)
+            return min(max(value, 0), 30)
+        }
+        set {
+            UserDefaults.standard.set(min(max(newValue, 0), 30), forKey: Keys.expiredYears)
+        }
+    }
+
+    /// 取景器是否实时预览胶片色调（默认开启）。
+    var liveTonePreview: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: Keys.liveTonePreview) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: Keys.liveTonePreview)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Keys.liveTonePreview)
+        }
+    }
+
     func isFavorite(_ id: String) -> Bool {
         favoriteIDs.contains(id)
     }
@@ -176,20 +316,28 @@ final class FilmStockCatalogue {
         return favoriteIDs.contains(id)
     }
 
-    func entries(in category: FilmCategory) -> [FilmStockEntry] {
+    func entries(in category: FilmCategory, from source: [FilmStockEntry]? = nil) -> [FilmStockEntry] {
+        let base: [FilmStockEntry]
+        if let source {
+            base = source
+        } else {
+            cacheLock.lock()
+            base = cachedAllEntries ?? []
+            cacheLock.unlock()
+        }
         switch category {
         case .all:
-            return entries
+            return base
         case .favorites:
-            return entries.filter { favoriteIDs.contains($0.id) }
+            return base.filter { favoriteIDs.contains($0.id) }
         case .colorNegative:
-            return entries.filter { !$0.isBlackAndWhite && !$0.isSlideOrInstant && !$0.isCinema }
+            return base.filter { !$0.isBlackAndWhite && !$0.isSlideOrInstant && !$0.isCinema }
         case .cinema:
-            return entries.filter { $0.isCinema }
+            return base.filter { $0.isCinema }
         case .slide:
-            return entries.filter { $0.isSlideOrInstant }
+            return base.filter { $0.isSlideOrInstant }
         case .blackAndWhite:
-            return entries.filter { $0.isBlackAndWhite }
+            return base.filter { $0.isBlackAndWhite }
         }
     }
 

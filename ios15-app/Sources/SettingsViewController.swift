@@ -6,6 +6,7 @@ final class SettingsViewController: UIViewController {
     private let onSettingsChanged: () -> Void
 
     private let hdSwitch = UISwitch()
+    private let livePreviewSwitch = UISwitch()
     private let autoSaveSwitch = UISwitch()
     private let silentSwitch = UISwitch()
 
@@ -52,6 +53,15 @@ final class SettingsViewController: UIViewController {
             title: "高清拍摄（12MP 原片）",
             subtitle: "关闭为 7MP 黄金档（速度更快、更省内存）；开启后输出 1200 万全像素原图。",
             toggle: hdSwitch
+        ))
+
+        livePreviewSwitch.isOn = catalogue.liveTonePreview
+        livePreviewSwitch.onTintColor = accent
+        livePreviewSwitch.addTarget(self, action: #selector(livePreviewChanged), for: .valueChanged)
+        stack.addArrangedSubview(makeSettingCard(
+            title: "实时胶片色调预览",
+            subtitle: "取景框实时预览胶卷色彩、曝光与过期效果；关闭则显示原始光学画面更省电。",
+            toggle: livePreviewSwitch
         ))
 
         autoSaveSwitch.isOn = catalogue.autoSaveToLibrary
@@ -140,6 +150,11 @@ final class SettingsViewController: UIViewController {
 
     @objc private func hdChanged() {
         catalogue.qualityMode = hdSwitch.isOn ? .max12MP : .gold7MP
+        onSettingsChanged()
+    }
+
+    @objc private func livePreviewChanged() {
+        catalogue.liveTonePreview = livePreviewSwitch.isOn
         onSettingsChanged()
     }
 
