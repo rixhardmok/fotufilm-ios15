@@ -44,15 +44,13 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
     private let captureSession = AVCaptureSession()
     private let photoOutput = AVCapturePhotoOutput()
     private let videoDataOutput = AVCaptureVideoDataOutput()
-    private let silentLock = NSLock()
-    private var wantsSilentFrame = false
     private let previewStateLock = NSLock()
     private var activeLUTData: Data?
     private var livePreviewEnabled: Bool = FilmStockCatalogue.shared.liveTonePreview
     private var isRenderingPreview = false
     private var lutDebounceWorkItem: DispatchWorkItem?
     private let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)
-    private lazy var silentCIContext = CIContext()
+    private lazy var liveCIContext = CIContext()
     private var videoInput: AVCaptureDeviceInput?
     private var cameraPosition: AVCaptureDevice.Position = .back
     private var sessionConfigured = false
@@ -437,7 +435,6 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
 
     private func refreshTopAndFilmUI() {
         flashButton.setTitle(flashChoice.title, for: .normal)
-        flashButton.alpha = catalogue.silentShutter ? 0.45 : 1.0
         if let currentStock {
             stockColorDot.backgroundColor = currentStock.badgeColor
             let agedYears = Int(catalogue.expiredYears.rounded())
@@ -593,19 +590,13 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         impact.impactOccurred()
         animateShutterBlink()
 
-        if catalogue.silentShutter {
-            silentLock.lock()
-            wantsSilentFrame = true
-            silentLock.unlock()
-        } else {
-            let settings = AVCapturePhotoSettings()
-            settings.isHighResolutionPhotoEnabled = true
-            let desiredFlash = flashChoice.avFlashMode
-            if photoOutput.supportedFlashModes.contains(desiredFlash) {
-                settings.flashMode = desiredFlash
-            }
-            photoOutput.capturePhoto(with: settings, delegate: self)
+        let settings = AVCapturePhotoSettings()
+        settings.isHighResolutionPhotoEnabled = true
+        let desiredFlash = flashChoice.avFlashMode
+        if photoOutput.supportedFlashModes.contains(desiredFlash) {
+            settings.flashMode = desiredFlash
         }
+        photoOutput.capturePhoto(with: settings, delegate: self)
         _ = stock
     }
 
@@ -614,24 +605,8 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        silentLock.lock()
-        let shouldCapture = wantsSilentFrame
-        if shouldCapture { wantsSilentFrame = false }
-        silentLock.unlock()
-
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
             return
-        }
-
-        if shouldCapture {
-            autoreleasepool {
-                let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-                guard let cgImage = silentCIContext.createCGImage(ciImage, from: ciImage.extent),
-                      let jpegData = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.95) else {
-                    return
-                }
-                enqueueDevelop(jpegData: jpegData)
-            }
         }
 
         previewStateLock.lock()
@@ -642,7 +617,9 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
         }
         previewStateLock.unlock()
 
-        guard canRenderPreview, let lutData else { return }
+        guard canRenderPreview, let lutData else {
+            return
+        }
 
         var previewImage: UIImage?
         autoreleasepool {
@@ -661,7 +638,7 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
                     filter.setValue(srgbSpace, forKey: "inputColorSpace")
                 }
                 if let out = filter.outputImage,
-                   let cg = silentCIContext.createCGImage(out, from: out.extent) {
+                   let cg = liveCIContext.createCGImage(out, from: out.extent) {
                     previewImage = UIImage(cgImage: cg)
                 }
             }

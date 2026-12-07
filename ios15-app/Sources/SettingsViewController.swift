@@ -8,7 +8,6 @@ final class SettingsViewController: UIViewController {
     private let hdSwitch = UISwitch()
     private let livePreviewSwitch = UISwitch()
     private let autoSaveSwitch = UISwitch()
-    private let silentSwitch = UISwitch()
 
     init(onSettingsChanged: @escaping () -> Void) {
         self.onSettingsChanged = onSettingsChanged
@@ -73,18 +72,10 @@ final class SettingsViewController: UIViewController {
             toggle: autoSaveSwitch
         ))
 
-        silentSwitch.isOn = catalogue.silentShutter
-        silentSwitch.onTintColor = accent
-        silentSwitch.addTarget(self, action: #selector(silentChanged), for: .valueChanged)
-        stack.addArrangedSubview(makeSettingCard(
-            title: "静音快门（无快门声）",
-            subtitle: "开启后采用高清帧静默抓拍（约 200 万像素）；关闭则用原传感器满血出片（拨下机身静音键也可静音）。",
-            toggle: silentSwitch
-        ))
-
         let footerLabel = UILabel()
         footerLabel.translatesAutoresizingMaskIntoConstraints = false
-        footerLabel.text = "所有设置自动保存 · 纯 CPU 离线显影（支持 iOS 15+）"
+        footerLabel.text = "静音说明：为保证满血原传感器画质，直接拨下机身侧边静音键即可无声拍照\n纯 CPU 离线显影（支持 iOS 15+）"
+        footerLabel.numberOfLines = 2
         footerLabel.font = .systemFont(ofSize: 11, weight: .regular)
         footerLabel.textColor = UIColor(white: 0.45, alpha: 1.0)
         footerLabel.textAlignment = .center
@@ -160,11 +151,6 @@ final class SettingsViewController: UIViewController {
 
     @objc private func autoSaveChanged() {
         catalogue.autoSaveToLibrary = autoSaveSwitch.isOn
-        onSettingsChanged()
-    }
-
-    @objc private func silentChanged() {
-        catalogue.silentShutter = silentSwitch.isOn
         onSettingsChanged()
     }
 

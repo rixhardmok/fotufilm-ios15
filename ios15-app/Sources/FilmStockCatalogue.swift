@@ -74,7 +74,6 @@ final class FilmStockCatalogue {
         static let favoriteIDs = "fotufilmse.favoriteIDs"
         static let qualityMode = "fotufilmse.qualityMode"
         static let autoSaveToLibrary = "fotufilmse.autoSaveToLibrary"
-        static let silentShutter = "fotufilmse.silentShutter"
         static let expiredYears = "fotufilmse.expiredYears"
         static let liveTonePreview = "fotufilmse.liveTonePreview"
     }
@@ -264,16 +263,6 @@ final class FilmStockCatalogue {
         }
         set {
             UserDefaults.standard.set(newValue, forKey: Keys.autoSaveToLibrary)
-        }
-    }
-
-    /// 是否开启静音抓拍模式（默认关闭）。
-    var silentShutter: Bool {
-        get {
-            UserDefaults.standard.bool(forKey: Keys.silentShutter)
-        }
-        set {
-            UserDefaults.standard.set(newValue, forKey: Keys.silentShutter)
         }
     }
 
