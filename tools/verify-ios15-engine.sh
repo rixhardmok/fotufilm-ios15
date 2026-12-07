@@ -88,7 +88,9 @@ import FotufilmStockMatch
 @main
 struct SmokeCheck {
     static func main() {
-        let engine = FotufilmEngine(stock: .noFilm)
+        let halideOK = FotufilmEngine.isHalideBackendAvailable
+        let opts = FotufilmEngine.Options()
+        _ = PlainDevelop(options: opts)
         let recipe = RawDecode.Recipe()
         let lights = EditorControlCatalogue.sourceLights.count
         let scene = StockMatch.SceneDescription(
@@ -98,7 +100,7 @@ struct SmokeCheck {
             specularFraction: 0.01,
             textureEnergy: 0.1
         )
-        print("ok stock=\(engine.stock.name) lights=\(lights) edr=\(recipe.extendedDynamicRangeAmount) stops=\(scene.sortedStops.count)")
+        print("ok halide=\(halideOK) lights=\(lights) edr=\(recipe.extendedDynamicRangeAmount) stops=\(scene.sortedStops.count)")
     }
 }
 SWIFT

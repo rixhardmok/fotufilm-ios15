@@ -224,11 +224,13 @@ public enum RawDecode {
         if filter.isDetailSupported { filter.detailAmount = 0 }
 
         filter.extendedDynamicRangeAmount = recipe.extendedDynamicRangeAmount
+#if compiler(>=6.2)
         if #available(macOS 16, iOS 19, *) {
             if filter.isHighlightRecoverySupported {
                 filter.isHighlightRecoveryEnabled = recipe.recoversHighlights
             }
         }
+#endif
 
         if let neutralKelvin = recipe.neutralKelvin {
             // The live camera uses this same chromaticity, avoiding incompatible platform

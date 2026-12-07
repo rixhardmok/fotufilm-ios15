@@ -48,10 +48,12 @@ public enum CapturedFrameColour {
     public static var appleLogTransferFunction: String {
         kCVImageBufferLogTransferFunction_AppleLog as String
     }
+#if compiler(>=6.2)
     @available(iOS 26.0, macOS 26.0, *)
     public static var appleLog2TransferFunction: String {
         kCVImageBufferLogTransferFunction_AppleLog2 as String
     }
+#endif
 
     public static func isCompatible(_ attachments: Attachments,
                                     with reading: Reading) -> Bool {
@@ -67,8 +69,12 @@ public enum CapturedFrameColour {
             guard #available(iOS 17.2, macOS 14.2, *) else { return false }
             return states(attachments.logTransferFunction, appleLogTransferFunction)
         case .appleLog2:
+#if compiler(>=6.2)
             guard #available(iOS 26.0, macOS 26.0, *) else { return false }
             return states(attachments.logTransferFunction, appleLog2TransferFunction)
+#else
+            return false
+#endif
         }
     }
 
